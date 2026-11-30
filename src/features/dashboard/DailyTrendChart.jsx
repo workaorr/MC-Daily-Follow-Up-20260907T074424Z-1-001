@@ -2,6 +2,8 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { TrendingUp, Banknote, PhoneCall, Flame, Gem, BarChart3 } from 'lucide-react';
 import { getCurrentMonthStr } from '../../utils/dateFormatters';
+import { useApp } from '../../context/AppContext';
+import { formatMoney } from '../../utils/permissionEvaluator';
 
 export const DailyTrendChart = ({
     dailyTrendStats,
@@ -9,6 +11,7 @@ export const DailyTrendChart = ({
     lang = 'TH',
     theme = 'dark'
 }) => {
+    const { canViewFinancials } = useApp();
     const [hoveredDay, setHoveredDay] = useState(null);
     const [tooltipPos, setTooltipPos] = useState({ top: 0, left: 0, placeBelow: false });
 
@@ -56,9 +59,10 @@ export const DailyTrendChart = ({
     }, [peaks]);
 
     const formatCompactBaht = (val) => {
+        if (!canViewFinancials) return formatMoney(val, false);
         if (val >= 1000000) return `฿${(val / 1000000).toFixed(1)}M`;
         if (val >= 1000) return `฿${(val / 1000).toFixed(val % 1000 === 0 ? 0 : 1)}k`;
-        return `฿${val.toLocaleString()}`;
+        return `${formatMoney(val, canViewFinancials)}`;
     };
 
     const hoveredItem = useMemo(() => {
@@ -148,8 +152,8 @@ export const DailyTrendChart = ({
                                 <Gem size={12} style={{ color: '#10b981' }} />
                                 <span>
                                     {lang === 'TH'
-                                        ? `ฝากสูงสุด: วันที่ ${peaks.maxDepositDay} (฿${peaks.maxDepositAmount.toLocaleString()})`
-                                        : `Peak Deposit: Day ${peaks.maxDepositDay} (฿${peaks.maxDepositAmount.toLocaleString()})`}
+                                        ? `ฝากสูงสุด: วันที่ ${peaks.maxDepositDay} (${formatMoney(peaks.maxDepositAmount, canViewFinancials)})`
+                                        : `Peak Deposit: Day ${peaks.maxDepositDay} (${formatMoney(peaks.maxDepositAmount, canViewFinancials)})`}
                                 </span>
                             </span>
                         )}
@@ -169,8 +173,8 @@ export const DailyTrendChart = ({
                                 <BarChart3 size={12} />
                                 <span>
                                     {lang === 'TH'
-                                        ? `เฉลี่ยวันที่มีรายการ: ฿${totals.avgDailyDeposit.toLocaleString()}/วัน`
-                                        : `Active Day Avg: ฿${totals.avgDailyDeposit.toLocaleString()}/day`}
+                                        ? `เฉลี่ยวันที่มีรายการ: ${formatMoney(totals.avgDailyDeposit, canViewFinancials)}/วัน`
+                                        : `Active Day Avg: ${formatMoney(totals.avgDailyDeposit, canViewFinancials)}/day`}
                                 </span>
                             </span>
                         )}
@@ -193,7 +197,7 @@ export const DailyTrendChart = ({
                         <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>
                             {depositMetricMode === 'FIRST' ? (lang === 'TH' ? 'ยอดฝากแรก:' : 'FTD:') : (lang === 'TH' ? 'ยอดฝากรวม:' : 'Deposits:')}
                         </span>
-                        <strong style={{ color: '#10b981', fontWeight: 800 }}>฿{(totals.depositAmount || 0).toLocaleString()}</strong>
+                        <strong style={{ color: '#10b981', fontWeight: 800 }}>{formatMoney((totals.depositAmount || 0), canViewFinancials)}</strong>
                     </div>
 
                     <div style={{
@@ -529,7 +533,7 @@ export const DailyTrendChart = ({
                             <span style={{ color: '#34d399' }}>
                                 💰 {depositMetricMode === 'FIRST' ? (lang === 'TH' ? 'ยอดฝาก (FTD):' : 'FTD:') : (lang === 'TH' ? 'ยอดฝาก:' : 'Deposit:')}
                             </span>
-                            <strong style={{ color: '#fbbf24' }}>฿{hoveredItem.depositAmount.toLocaleString()}</strong>
+                            <strong style={{ color: '#fbbf24' }}>{formatMoney(hoveredItem.depositAmount, canViewFinancials)}</strong>
                         </div>
                     </div>
                 </div>,

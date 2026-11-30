@@ -3,14 +3,16 @@ import * as XLSX from 'xlsx';
 import { formatLineLekDisplay, getCustomerKpiCategory } from './customerFormatters.js';
 import { exportCustomersToCSV, exportExecutiveCSV } from './exportCsv.js';
 
-export const exportCustomersToExcel = (targetList, filename = 'MC_Customer_List.xlsx', lang = 'TH', selectedMonth = 'ALL') => {
+export const exportCustomersToExcel = (targetList, filename = 'MC_Customer_List.xlsx', lang = 'TH', selectedMonth = 'ALL', { includeFinancials = true } = {}) => {
     if (!targetList || targetList.length === 0) {
         alert(lang === 'TH' ? 'ไม่มีข้อมูลสำหรับดาวน์โหลด Excel' : 'No data available for Excel export');
         return;
     }
 
     try {
-        const headers = [
+        const DEPOSIT_COL = 12; // after the text-forced columns (0,4,5,9), so removing it is safe
+        const dropFinancial = (arr) => includeFinancials ? arr : arr.filter((_, i) => i !== DEPOSIT_COL);
+        const headers = dropFinancial([
             'ID',
             lang === 'TH' ? 'วันที่คีย์สมัคร' : 'Registration Date',
             lang === 'TH' ? 'รอบเดือน' : 'Campaign Month',
@@ -27,7 +29,7 @@ export const exportCustomersToExcel = (targetList, filename = 'MC_Customer_List.
             lang === 'TH' ? 'สถานะการฝาก' : 'Deposit Status',
             lang === 'TH' ? 'ประวัติการติ๊กตาม (1-31)' : 'Follow-Up Days (1-31)',
             lang === 'TH' ? 'โน้ตรายละเอียด' : 'Notes'
-        ];
+        ]);
 
         const dataRows = targetList.map(c => {
             const followUpDays = c.followUp
@@ -37,7 +39,7 @@ export const exportCustomersToExcel = (targetList, filename = 'MC_Customer_List.
                     .join(', ')
                 : '';
 
-            return [
+            return dropFinancial([
                 String(c.id != null ? c.id : ''),
                 c.createdAt ? c.createdAt.substring(0, 10) : (c.registrationDate || ''),
                 c.campaignMonth || '',
@@ -54,7 +56,7 @@ export const exportCustomersToExcel = (targetList, filename = 'MC_Customer_List.
                 c.hasDeposited ? (lang === 'TH' ? 'ฝากแล้ว' : 'Deposited') : (lang === 'TH' ? 'ยังไม่ฝาก' : 'Pending Deposit'),
                 followUpDays,
                 c.notes || ''
-            ];
+            ]);
         });
 
         const ws = XLSX.utils.aoa_to_sheet([headers, ...dataRows]);
@@ -97,7 +99,7 @@ export const exportCustomersToExcel = (targetList, filename = 'MC_Customer_List.
         XLSX.writeFile(wb, xlsxFilename);
     } catch (e) {
         console.error('Failed to export XLSX via SheetJS, falling back to CSV:', e);
-        exportCustomersToCSV(targetList, filename.replace(/\.xlsx$/, '.csv'), lang);
+        exportCustomersToCSV(targetList, filename.replace(/\.xlsx$/, '.csv'), lang, { includeFinancials });
     }
 };
 

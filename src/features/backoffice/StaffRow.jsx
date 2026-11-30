@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { formatLastLogin } from '../../utils/dateFormatters';
+import { canPerformAction } from '../../utils/permissionEvaluator';
 import { 
     Clock, 
     Edit3, 
@@ -46,6 +47,11 @@ export const StaffRow = ({
     const [permAudit, setPermAudit] = useState(Boolean(perms.canAudit));
     const [permBackOffice, setPermBackOffice] = useState(Boolean(perms.canBackOffice));
 
+    // Advanced permissions
+    const [permExport, setPermExport] = useState(canPerformAction(agent, 'exportData'));
+    const [permViewFinancials, setPermViewFinancials] = useState(canPerformAction(agent, 'viewFinancials'));
+    const [permPermanentDelete, setPermPermanentDelete] = useState(canPerformAction(agent, 'permanentDelete'));
+
     useEffect(() => {
         if (isEditing) {
             setName(agent.name || '');
@@ -60,6 +66,9 @@ export const StaffRow = ({
             setPermNewCustomer(perms.canNewCustomer !== false);
             setPermAudit(Boolean(perms.canAudit));
             setPermBackOffice(Boolean(perms.canBackOffice));
+            setPermExport(canPerformAction(agent, 'exportData'));
+            setPermViewFinancials(canPerformAction(agent, 'viewFinancials'));
+            setPermPermanentDelete(canPerformAction(agent, 'permanentDelete'));
         }
     }, [isEditing, agent]);
 
@@ -71,9 +80,14 @@ export const StaffRow = ({
             setPermNewCustomer(true);
             setPermAudit(true);
             setPermBackOffice(true);
+            setPermExport(true);
+            setPermViewFinancials(true);
+            setPermPermanentDelete(true);
         } else {
             setPermAudit(false);
             setPermBackOffice(false);
+            setPermExport(false);
+            setPermPermanentDelete(false);
         }
     };
 
@@ -93,7 +107,10 @@ export const StaffRow = ({
                 canFollowUp: permFollowUp,
                 canNewCustomer: permNewCustomer,
                 canAudit: permAudit,
-                canBackOffice: permBackOffice
+                canBackOffice: permBackOffice,
+                canExport: permExport,
+                canViewFinancials: permViewFinancials,
+                canPermanentDelete: role === 'SUPERVISOR' ? permPermanentDelete : false
             }
         });
     };
@@ -232,6 +249,42 @@ export const StaffRow = ({
                                     onChange={(e) => setPermBackOffice(e.target.checked)} 
                                 />
                                 <span>{lang === 'TH' ? '⚙️ จัดการหลังบ้าน & Audit Logs' : '⚙️ Back Office & Audit Logs'}</span>
+                            </label>
+                        </div>
+                        <div style={{ fontSize: '11px', fontWeight: 700, color: '#fbbf24', margin: '10px 0 6px 0' }}>
+                            {lang === 'TH' ? '🔐 สิทธิ์ขั้นสูง (Advanced Permissions):' : '🔐 Advanced Permissions:'}
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', fontSize: '12px', background: 'rgba(0,0,0,0.3)', padding: '8px 12px', borderRadius: '8px', border: '1px solid rgba(251, 191, 36, 0.15)' }}>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                                <input
+                                    type="checkbox"
+                                    checked={permExport}
+                                    onChange={(e) => setPermExport(e.target.checked)}
+                                />
+                                <span>{lang === 'TH' ? '📤 ส่งออกข้อมูล (Export Excel/CSV)' : '📤 Export Data (Excel/CSV)'}</span>
+                            </label>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                                <input
+                                    type="checkbox"
+                                    checked={permViewFinancials}
+                                    onChange={(e) => setPermViewFinancials(e.target.checked)}
+                                />
+                                <span>{lang === 'TH' ? '💰 มองเห็นยอดเงิน' : '💰 View Financials'}</span>
+                            </label>
+                            <label
+                                style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: role === 'SUPERVISOR' ? 'pointer' : 'not-allowed', opacity: role === 'SUPERVISOR' ? 1 : 0.75 }}
+                                title={role === 'SUPERVISOR' ? '' : (lang === 'TH' ? 'ลบถาวรได้เฉพาะ Supervisor' : 'Supervisor only')}
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={role === 'SUPERVISOR' && permPermanentDelete}
+                                    disabled={role !== 'SUPERVISOR'}
+                                    onChange={(e) => setPermPermanentDelete(e.target.checked)}
+                                />
+                                <span style={role === 'SUPERVISOR' ? { color: '#f87171' } : { fontStyle: 'italic' }}>
+                                    {lang === 'TH' ? '🗑️ ลบถาวร / ล้างข้อมูลเก่า' : '🗑️ Permanent Delete / Purge'}
+                                    {role !== 'SUPERVISOR' && (lang === 'TH' ? ' (เฉพาะ Supervisor)' : ' (Supervisor only)')}
+                                </span>
                             </label>
                         </div>
                     </div>

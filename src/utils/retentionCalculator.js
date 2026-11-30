@@ -5,6 +5,22 @@
 
 const RETENTION_DAYS_DEFAULT = 30;
 
+/** Selectable Recycle Bin retention windows (days). First entry is the default. */
+export const RECYCLE_RETENTION_OPTIONS = [30, 60];
+
+/** Audit logs older than this many days are eligible for purge. */
+export const AUDIT_LOG_RETENTION_DAYS = 90;
+
+/**
+ * Returns the ISO timestamp before which audit logs are considered expired.
+ * @param {number} [retentionDays=90]
+ * @param {Date} [currentDate=new Date()]
+ * @returns {string}
+ */
+export function calculateLogPurgeCutoff(retentionDays = AUDIT_LOG_RETENTION_DAYS, currentDate = new Date()) {
+    return new Date(currentDate.getTime() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+}
+
 /**
  * Calculates remaining days in recycle bin
  * @param {string|Date} deletedAt 

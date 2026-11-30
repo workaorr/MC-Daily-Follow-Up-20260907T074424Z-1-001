@@ -13,9 +13,13 @@ export const normalizeAgent = (a, idx = 0) => {
     const role = a.role || 'AGENT';
     const isSuper = role === 'SUPERVISOR';
     const defaultPerms = isSuper ? {
-        canDashboard: true, canFollowUp: true, canNewCustomer: true, canAudit: true, canBackOffice: true
+        canDashboard: true, canFollowUp: true, canNewCustomer: true, canAudit: true, canBackOffice: true,
+        canExport: true, canViewFinancials: true, canPermanentDelete: true
     } : {
-        canDashboard: true, canFollowUp: true, canNewCustomer: true, canAudit: false, canBackOffice: false
+        canDashboard: true, canFollowUp: true, canNewCustomer: true, canAudit: false, canBackOffice: false,
+        // canViewFinancials defaults to true for agents to keep today's behaviour;
+        // supervisors can switch it off per person in Back Office.
+        canExport: false, canViewFinancials: true, canPermanentDelete: false
     };
     let parsedPerms = a.permissions;
     if (typeof parsedPerms === 'string') {

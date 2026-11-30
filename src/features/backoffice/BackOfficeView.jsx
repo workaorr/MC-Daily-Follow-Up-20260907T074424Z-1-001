@@ -8,6 +8,7 @@ import { formatChannelDisplayName } from '../../utils/customerFormatters';
 import { hashPasscode } from '../../utils/auth';
 import { pushAgentToCloud, pushCustomerToCloud } from '../../services/supabase';
 import { exportCustomersToCSV, exportCustomersToExcel } from '../../utils/exportCsv';
+import { formatMoney } from '../../utils/permissionEvaluator';
 import { 
   ShieldAlert, 
   ShieldCheck, 
@@ -44,6 +45,7 @@ export default function BackOfficeView() {
     setAgents,
     customers,
     setCustomers,
+    setDeletedCustomers,
     sourceChannels,
     setSourceChannels,
     sourceChannelsMeta,
@@ -58,7 +60,9 @@ export default function BackOfficeView() {
     setArchiveAgentModalData,
     setViewMode,
     supabaseClient,
-    writeLog
+    writeLog,
+    canExport,
+    canViewFinancials
   } = useApp();
 
   const [backOfficeSubTab, setBackOfficeSubTab] = useState('all'); // 'all', 'staff', 'channels', 'customers', 'backup'
@@ -351,6 +355,10 @@ export default function BackOfficeView() {
   // Export handlers (Supports both Excel .xlsx and CSV)
   const handleExportFiltered = (format = 'excel', scope = 'auto') => {
     // scope: 'selected' = เฉพาะที่ติ๊กเลือก, 'filtered' = ทั้งหมดตามตัวกรอง, 'auto' = ตามที่มีการเลือก
+    if (!canExport) {
+      alert(lang === 'TH' ? '⛔ คุณไม่มีสิทธิ์ส่งออกข้อมูล (canExport)' : '⛔ You do not have export permission');
+      return;
+    }
     const isSelectedScope = scope === 'selected' || (scope === 'auto' && selectedBoCustIds.length > 0);
     const listToExport = isSelectedScope
       ? sortedAndFilteredBoCustomers.filter(c => selectedBoCustIds.includes(c.id))
@@ -365,12 +373,14 @@ export default function BackOfficeView() {
     const suffix = isSelectedScope ? `Selected_${listToExport.length}` : `Filtered_${listToExport.length}`;
     const filename = `MC_Customers_${suffix}_${dateStr}`;
 
+    const exportOpts = { includeFinancials: canViewFinancials };
+    const finNote = canViewFinancials ? '' : ' [ไม่รวมยอดเงิน]';
     if (format === 'excel') {
-      exportCustomersToExcel(listToExport, `${filename}.xlsx`, lang);
-      writeLog('EXPORT_EXCEL', `ส่งออกข้อมูลลูกค้า (${listToExport.length} คน) [${isSelectedScope ? 'เฉพาะรายการที่ติ๊กเลือก' : 'ตามตัวกรองทั้งหมด'}] เป็นไฟล์ Excel (.xlsx)`, 'info', activeAgentName);
+      exportCustomersToExcel(listToExport, `${filename}.xlsx`, lang, exportOpts);
+      writeLog('EXPORT_EXCEL', `ส่งออกข้อมูลลูกค้า (${listToExport.length} คน) [${isSelectedScope ? 'เฉพาะรายการที่ติ๊กเลือก' : 'ตามตัวกรองทั้งหมด'}] เป็นไฟล์ Excel (.xlsx)${finNote}`, 'info', activeAgentName);
     } else {
-      exportCustomersToCSV(listToExport, `${filename}.csv`, lang);
-      writeLog('EXPORT_CSV', `ส่งออกข้อมูลลูกค้า (${listToExport.length} คน) [${isSelectedScope ? 'เฉพาะรายการที่ติ๊กเลือก' : 'ตามตัวกรองทั้งหมด'}] เป็นไฟล์ CSV`, 'info', activeAgentName);
+      exportCustomersToCSV(listToExport, `${filename}.csv`, lang, exportOpts);
+      writeLog('EXPORT_CSV', `ส่งออกข้อมูลลูกค้า (${listToExport.length} คน) [${isSelectedScope ? 'เฉพาะรายการที่ติ๊กเลือก' : 'ตามตัวกรองทั้งหมด'}] เป็นไฟล์ CSV${finNote}`, 'info', activeAgentName);
     }
   };
 
@@ -388,22 +398,21 @@ export default function BackOfficeView() {
     const nowIso = new Date().toISOString();
     const targetIdSet = new Set(selectedBoCustIds);
 
-    const updated = customers.map(c => {
-      if (!targetIdSet.has(c.id)) return c;
-      const softDeleted = {
+    const softDeletedList = customers
+      .filter(c => targetIdSet.has(c.id))
+      .map(c => ({
         ...c,
         deletedAt: nowIso,
         deletedBy: activeAgentName || 'Supervisor',
         isDeleted: true
-      };
-      if (supabaseClient) {
-        pushCustomerToCloud(supabaseClient, softDeleted);
-      }
-      return softDeleted;
+      }));
+    softDeletedList.forEach(sd => {
+      if (supabaseClient) pushCustomerToCloud(supabaseClient, sd);
     });
 
+    const updated = customers.filter(c => !targetIdSet.has(c.id));
     setCustomers(updated);
-    localStorage.setItem('mc_customers', JSON.stringify(updated));
+    setDeletedCustomers(prev => [...softDeletedList, ...(Array.isArray(prev) ? prev.filter(p => !targetIdSet.has(p.id)) : [])]);
     setSelectedBoCustIds([]);
 
     writeLog(
@@ -488,7 +497,10 @@ export default function BackOfficeView() {
         canFollowUp: true,
         canNewCustomer: true,
         canAudit: newStaffRole === 'SUPERVISOR',
-        canBackOffice: newStaffRole === 'SUPERVISOR'
+        canBackOffice: newStaffRole === 'SUPERVISOR',
+        canExport: newStaffRole === 'SUPERVISOR',
+        canViewFinancials: true,
+        canPermanentDelete: newStaffRole === 'SUPERVISOR'
       }
     };
 
@@ -509,7 +521,14 @@ export default function BackOfficeView() {
   const handleSaveStaffEdit = (agentId, updatedData) => {
     const updated = agents.map(a => {
       if (a.id !== agentId) return a;
-      const merged = { ...a, ...updatedData };
+      // Merge permissions so non-checklist keys (teamMonthlyTargets, lock/archive meta) survive,
+      // and keep the existing passcode when the field was left blank.
+      const merged = {
+        ...a,
+        ...updatedData,
+        passcode: updatedData.passcode ? updatedData.passcode : a.passcode,
+        permissions: { ...(a.permissions || {}), ...(updatedData.permissions || {}) }
+      };
       if (supabaseClient) {
         pushAgentToCloud(supabaseClient, merged);
       }
@@ -616,27 +635,27 @@ export default function BackOfficeView() {
   const handleDeleteCustomer = (customerId, username) => {
     if (!window.confirm(lang === 'TH' ? `ต้องการย้ายลูกค้า [${username || customerId}] ไปยังถังขยะหรือไม่?` : `Move customer [${username || customerId}] to Recycle Bin?`)) return;
 
-    const nowIso = new Date().toISOString();
-    const updated = customers.map(c => {
-      if (c.id !== customerId) return c;
-      const softDeleted = {
-        ...c,
-        deletedAt: nowIso,
-        deletedBy: activeAgentName || 'Supervisor',
-        isDeleted: true
-      };
-      if (supabaseClient) {
-        pushCustomerToCloud(supabaseClient, softDeleted);
-      }
-      return softDeleted;
-    });
+    const target = customers.find(c => c.id === customerId);
+    if (!target) return;
+    const softDeleted = {
+      ...target,
+      deletedAt: new Date().toISOString(),
+      deletedBy: activeAgentName || 'Supervisor',
+      isDeleted: true
+    };
+    if (supabaseClient) {
+      pushCustomerToCloud(supabaseClient, softDeleted);
+    }
 
-    setCustomers(updated);
+    setCustomers(customers.filter(c => c.id !== customerId));
+    setDeletedCustomers(prev => [softDeleted, ...(Array.isArray(prev) ? prev.filter(p => p.id !== customerId) : [])]);
     writeLog('CUSTOMER_DELETE', `ย้ายลูกค้า [${username || customerId}] ไปยังถังขยะ`, 'warning', activeAgentName);
   };
 
   // Full System JSON Backup
   const handleFullSystemBackup = () => {
+    // Full backup contains every customer amount, so it needs both export and financial rights.
+    if (!canExport || !canViewFinancials) return;
     const backupData = {
       version: '2.0.0',
       exportedAt: new Date().toISOString(),
@@ -1318,7 +1337,7 @@ export default function BackOfficeView() {
                 </select>
               </label>
 
-              {selectedBoCustIds.length === 0 && (
+              {selectedBoCustIds.length === 0 && canExport && (
                 <>
                   <div style={{ width: '1px', height: '18px', background: theme === 'light' ? '#cbd5e1' : 'rgba(255,255,255,0.15)', margin: '0 4px' }} />
 
@@ -1427,6 +1446,7 @@ export default function BackOfficeView() {
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {canExport && (<>
                 <button
                   type="button"
                   onClick={() => handleExportFiltered('excel', 'selected')}
@@ -1469,6 +1489,7 @@ export default function BackOfficeView() {
                 </button>
 
                 <div style={{ width: '1px', height: '18px', background: theme === 'light' ? '#cbd5e1' : 'rgba(255,255,255,0.15)', margin: '0 2px' }} />
+                </>)}
 
                 <button
                   type="button"
@@ -1623,7 +1644,7 @@ export default function BackOfficeView() {
                         )}
                       </td>
                       <td style={{ textAlign: 'right', fontWeight: 700 }}>
-                        ฿{(cust.totalDeposit || 0).toLocaleString()}
+                        {formatMoney((cust.totalDeposit || 0), canViewFinancials)}
                       </td>
                       <td style={{ textAlign: 'center' }}>
                         {cust.hasDeposited ? (
@@ -1848,6 +1869,7 @@ export default function BackOfficeView() {
             </div>
 
             <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+              {canExport && canViewFinancials && (
               <button
                 type="button"
                 className="btn btn-primary"
@@ -1857,6 +1879,7 @@ export default function BackOfficeView() {
                 <DownloadCloud style={{ width: '16px', height: '16px' }} />
                 <span>{lang === 'TH' ? 'ดาวน์โหลดสำรองข้อมูลเต็มระบบ (Full Backup)' : 'Download Full Backup'}</span>
               </button>
+              )}
 
               <label
                 className="btn btn-secondary"

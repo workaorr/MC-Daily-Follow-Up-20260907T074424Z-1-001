@@ -1,8 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { exportLogsToCSV } from '../../utils/exportCsv';
-import { 
-  ShieldAlert, 
+import { AUDIT_LOG_RETENTION_DAYS, calculateLogPurgeCutoff } from '../../utils/retentionCalculator';
+import {
+  Trash2,
+  ShieldAlert,
   History, 
   Download, 
   FileText, 
@@ -24,12 +26,15 @@ export default function AuditLogsView() {
     theme,
     setViewMode,
     supabaseClient,
-    writeLog
+    writeLog,
+    canExport,
+    canPermanentDelete
   } = useApp();
 
   const [auditTagFilter, setAuditTagFilter] = useState('ALL');
   const [auditSearch, setAuditSearch] = useState('');
   const [isLoadingMoreLogs, setIsLoadingMoreLogs] = useState(false);
+  const [isPurgingLogs, setIsPurgingLogs] = useState(false);
 
   // Permission check
   const canBackOffice = isSupervisor || 
@@ -39,7 +44,7 @@ export default function AuditLogsView() {
   const matchesCategory = (l, cat) => {
     if (cat === 'ALL') return true;
     if (cat === 'SECURITY') return l.tag === 'AUTH' || l.tag === 'SECURITY' || l.tag === 'SESSION';
-    if (cat === 'RECYCLE') return l.tag === 'CUSTOMER_DELETE' || l.tag === 'CUSTOMER_RESTORE' || l.tag === 'CUSTOMER_PURGE' || l.tag === 'STAFF_AUDIT';
+    if (cat === 'RECYCLE') return l.tag === 'CUSTOMER_DELETE' || l.tag === 'CUSTOMER_RESTORE' || l.tag === 'CUSTOMER_PURGE' || l.tag === 'STAFF_AUDIT' || l.tag === 'RETENTION_PURGE' || l.tag === 'LOG_PURGE' || l.tag === 'RECYCLE' || l.tag === 'AGENT_ARCHIVE' || l.tag === 'RETENTION_POLICY';
     if (cat === 'EDIT_CUSTOMER') return l.tag === 'EDIT_CUSTOMER' || l.tag === 'CUSTOMER_AUDIT' || l.tag === 'CUSTOMER_UPDATE';
     if (cat === 'ADD_CUSTOMER') return l.tag === 'ADD_CUSTOMER' || l.tag === 'REGISTRATION' || l.tag === 'CUSTOMER_ADD';
     if (cat === 'FOLLOW_UP') return l.tag === 'FOLLOW_UP' || l.tag === 'CRM_ACTION';
@@ -100,6 +105,53 @@ export default function AuditLogsView() {
       alert(lang === 'TH' ? `เกิดข้อผิดพลาดในการโหลดประวัติ: ${err.message}` : `Error loading logs: ${err.message}`);
     } finally {
       setIsLoadingMoreLogs(false);
+    }
+  };
+
+  // Purge audit logs older than AUDIT_LOG_RETENTION_DAYS (requires canPermanentDelete)
+  const handlePurgeOldLogs = async () => {
+    if (!canPermanentDelete || !supabaseClient || isPurgingLogs) return;
+    const cutoffIso = calculateLogPurgeCutoff(AUDIT_LOG_RETENTION_DAYS);
+    setIsPurgingLogs(true);
+    try {
+      const { count, error: countError } = await supabaseClient
+        .from('mc_logs')
+        .select('id', { count: 'exact', head: true })
+        .lt('created_at', cutoffIso);
+      if (countError) throw countError;
+
+      if (!count) {
+        alert(lang === 'TH' ? `✅ ไม่มี Audit Logs ที่เก่ากว่า ${AUDIT_LOG_RETENTION_DAYS} วัน` : `✅ No audit logs older than ${AUDIT_LOG_RETENTION_DAYS} days`);
+        return;
+      }
+
+      const cutoffLabel = new Date(cutoffIso).toLocaleString('th-TH');
+      const ok = window.confirm(lang === 'TH'
+        ? `⚠️ ยืนยันการลบ Audit Logs ${count.toLocaleString()} รายการ ที่บันทึกก่อน ${cutoffLabel} ออกจากคลาวด์ถาวร?\n\nการกระทำนี้ไม่สามารถย้อนกลับได้ (แนะนำให้ Export CSV เก็บไว้ก่อน)`
+        : `⚠️ Permanently delete ${count.toLocaleString()} audit logs recorded before ${cutoffLabel}?\n\nThis cannot be undone (consider exporting CSV first).`);
+      if (!ok) return;
+
+      const { data: deletedRows, error: delError } = await supabaseClient
+        .from('mc_logs')
+        .delete()
+        .lt('created_at', cutoffIso)
+        .select('id');
+      if (delError) throw delError;
+
+      const deletedIds = new Set((deletedRows || []).map(r => r.id));
+      const deletedCount = deletedRows ? deletedRows.length : 0;
+      setLogs(prev => (Array.isArray(prev) ? prev : []).filter(l => !deletedIds.has(l.id)));
+      if (totalCloudLogsCount !== null && totalCloudLogsCount !== undefined) {
+        setTotalCloudLogsCount(Math.max(0, totalCloudLogsCount - deletedCount));
+      }
+
+      writeLog('LOG_PURGE', `ล้าง Audit Logs ที่เก่ากว่า ${AUDIT_LOG_RETENTION_DAYS} วัน (ก่อน ${cutoffLabel}) จำนวน ${deletedCount} รายการถาวร`, 'danger', activeAgentName);
+      alert(lang === 'TH' ? `✅ ล้าง Audit Logs เก่าสำเร็จ ${deletedCount} รายการ` : `✅ Purged ${deletedCount} old audit logs`);
+    } catch (err) {
+      console.error('Failed to purge old logs:', err);
+      alert(lang === 'TH' ? `❌ ล้าง Logs ไม่สำเร็จ: ${err.message}` : `❌ Log purge failed: ${err.message}`);
+    } finally {
+      setIsPurgingLogs(false);
     }
   };
 
@@ -196,14 +248,37 @@ export default function AuditLogsView() {
             )}
           </button>
 
-          <button 
-            className="btn btn-secondary" 
+          {canExport && (
+          <button
+            className="btn btn-secondary"
             style={{ padding: '8px 16px', background: 'rgba(16, 185, 129, 0.2)', color: '#34d399', border: '1px solid rgba(16, 185, 129, 0.4)', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-            onClick={() => exportLogsToCSV(filteredLogs, 'MC_Audit_Logs.csv', lang, activeAgentName)}
+            onClick={() => {
+              exportLogsToCSV(filteredLogs, 'MC_Audit_Logs.csv', lang, activeAgentName);
+              writeLog('EXPORT_CSV', `ส่งออก Audit Logs (${filteredLogs.length} รายการ) เป็นไฟล์ CSV`, 'info', activeAgentName);
+            }}
           >
             <FileText style={{ width: '14px', height: '14px' }} />
             <span>{lang === 'TH' ? 'ดาวน์โหลดประวัติ CSV (Export Audit Logs)' : 'Export Audit Logs to CSV'}</span>
           </button>
+          )}
+
+          {canPermanentDelete && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={isPurgingLogs || !supabaseClient}
+              onClick={handlePurgeOldLogs}
+              style={{ padding: '8px 16px', background: 'rgba(239, 68, 68, 0.12)', color: '#f87171', border: '1px solid rgba(239, 68, 68, 0.35)', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: isPurgingLogs || !supabaseClient ? 'not-allowed' : 'pointer' }}
+              title={lang === 'TH' ? `ลบ Audit Logs ที่เก่ากว่า ${AUDIT_LOG_RETENTION_DAYS} วันออกจากคลาวด์ถาวร` : `Permanently delete audit logs older than ${AUDIT_LOG_RETENTION_DAYS} days`}
+            >
+              <Trash2 style={{ width: '14px', height: '14px' }} />
+              <span>
+                {isPurgingLogs
+                  ? (lang === 'TH' ? '⏳ กำลังล้าง...' : 'Purging...')
+                  : (lang === 'TH' ? `ล้าง Audit Logs เก่าเกิน ${AUDIT_LOG_RETENTION_DAYS} วัน` : `Purge Logs > ${AUDIT_LOG_RETENTION_DAYS}d`)}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 

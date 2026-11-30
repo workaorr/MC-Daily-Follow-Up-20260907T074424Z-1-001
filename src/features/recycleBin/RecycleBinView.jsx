@@ -1,15 +1,17 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { pushAgentToCloud, pushCustomerToCloud } from '../../services/supabase';
+import { calculateRetentionDaysRemaining, isRetentionExpired, RECYCLE_RETENTION_OPTIONS } from '../../utils/retentionCalculator';
 import { 
   ShieldAlert, 
   Trash2, 
   Users, 
   UserCheck, 
   CheckCircle, 
-  RotateCcw, 
-  Trash, 
-  AlertTriangle 
+  RotateCcw,
+  Trash,
+  AlertTriangle,
+  Clock
 } from 'lucide-react';
 
 export default function RecycleBinView() {
@@ -27,49 +29,119 @@ export default function RecycleBinView() {
     theme,
     setViewMode,
     supabaseClient,
-    writeLog
+    writeLog,
+    canPermanentDelete,
+    recycleRetentionDays,
+    setRecycleRetentionDays
   } = useApp();
 
   const [recycleBinTab, setRecycleBinTab] = useState('agents'); // 'agents' or 'customers'
+  const [isPurging, setIsPurging] = useState(false);
 
   // Permission check
-  const canBackOffice = isSupervisor || 
-                        activeAgent?.username === 'ROOT_ADMIN' || 
+  const canBackOffice = isSupervisor ||
+                        activeAgent?.username === 'ROOT_ADMIN' ||
                         activeAgent?.permissions?.canBackOffice;
 
   const archivedAgents = useMemo(() => {
     return agents.filter(a => a.isArchived);
   }, [agents]);
 
+  const expiredAgents = useMemo(
+    () => archivedAgents.filter(a => a.archivedAt && isRetentionExpired(a.archivedAt, recycleRetentionDays)),
+    [archivedAgents, recycleRetentionDays]
+  );
+  const expiredCustomers = useMemo(
+    () => deletedCustomers.filter(c => c.deletedAt && isRetentionExpired(c.deletedAt, recycleRetentionDays)),
+    [deletedCustomers, recycleRetentionDays]
+  );
+  const totalExpired = expiredAgents.length + expiredCustomers.length;
+
+  const denyPermanentDelete = () => {
+    alert(lang === 'TH' ? '⛔ ลบถาวรได้เฉพาะ Supervisor ที่มีสิทธิ์ลบถาวรเท่านั้น' : '⛔ Permanent delete is Supervisor-only');
+  };
+
+  const handleChangeRetention = (days) => {
+    const n = Number(days);
+    if (n === recycleRetentionDays) return;
+    setRecycleRetentionDays(n);
+    writeLog('RETENTION_POLICY', `เปลี่ยนระยะเวลาเก็บรักษาถังขยะจาก ${recycleRetentionDays} เป็น ${n} วัน`, 'warning', activeAgentName);
+  };
+
+  // Purge items whose retention window has expired
+  const handlePurgeExpired = async () => {
+    if (!canPermanentDelete) return denyPermanentDelete();
+    if (totalExpired === 0 || isPurging) return;
+    const msg = lang === 'TH'
+      ? `⚠️ ยืนยันการล้างรายการที่หมดอายุ (เกิน ${recycleRetentionDays} วัน) ถาวร?\n\n• ลูกค้า ${expiredCustomers.length} รายการ\n• พนักงาน ${expiredAgents.length} รายการ\n\nข้อมูลจะไม่สามารถกู้คืนได้อีก`
+      : `⚠️ Permanently purge expired items (older than ${recycleRetentionDays} days)?\n\n• ${expiredCustomers.length} customers\n• ${expiredAgents.length} staff\n\nThis cannot be undone.`;
+    if (!window.confirm(msg)) return;
+
+    setIsPurging(true);
+    const custIds = expiredCustomers.map(c => c.id).filter(Boolean);
+    const agentIds = expiredAgents.map(a => a.id).filter(Boolean);
+    const errors = [];
+
+    if (supabaseClient) {
+      if (custIds.length > 0) {
+        const { error } = await supabaseClient.from('mc_customers').delete().in('id', custIds);
+        if (error) errors.push(`customers: ${error.message}`);
+      }
+      if (agentIds.length > 0) {
+        const { error } = await supabaseClient.from('mc_agents').delete().in('id', agentIds);
+        if (error) errors.push(`agents: ${error.message}`);
+      }
+    }
+
+    if (errors.length > 0) {
+      // Keep local state as-is so the bin still reflects what is in the cloud.
+      console.error('Purge expired failed:', errors);
+      alert(lang === 'TH' ? `❌ ล้างข้อมูลไม่สำเร็จ: ${errors.join(' | ')}` : `❌ Purge failed: ${errors.join(' | ')}`);
+      setIsPurging(false);
+      return;
+    }
+
+    const custIdSet = new Set(custIds);
+    const agentIdSet = new Set(agentIds);
+    setDeletedCustomers(deletedCustomers.filter(c => !custIdSet.has(c.id)));
+    setAgents(agents.filter(a => !agentIdSet.has(a.id)));
+
+    writeLog(
+      'RETENTION_PURGE',
+      `ล้างถังขยะที่หมดอายุ (เกิน ${recycleRetentionDays} วัน): ลูกค้า ${custIds.length} รายการ, พนักงาน ${agentIds.length} รายการ ถาวร`,
+      'danger',
+      activeAgentName
+    );
+    setIsPurging(false);
+  };
+
   // Restore staff
   const handleRestoreAgent = async (agent) => {
     if (!window.confirm(lang === 'TH' ? `ยืนยันการกู้คืนบัญชีพนักงาน [${agent.name}] กลับเข้าสู่ระบบ?` : `Restore agent [${agent.name}]?`)) return;
 
+    // normalizeAgent reads the archive flag from permissions.isArchived,
+    // so it must be cleared there too or the agent returns to the bin on reload.
     const restoredAgent = {
       ...agent,
       isArchived: false,
       archivedAt: null,
       archivedBy: null,
-      isActive: true
+      isActive: true,
+      permissions: {
+        ...(agent.permissions || {}),
+        isArchived: false,
+        archivedAt: null,
+        archivedBy: null
+      }
     };
 
     const updated = agents.map(a => a.id === agent.id ? restoredAgent : a);
     setAgents(updated);
 
     if (supabaseClient) {
-      try {
-        await supabaseClient
-          .from('mc_agents')
-          .update({
-            is_active: true,
-            permissions: {
-              ...(restoredAgent.permissions || {}),
-              _archived: null
-            }
-          })
-          .eq('id', agent.id);
-      } catch (err) {
-        console.error('Failed to restore agent in cloud:', err);
+      const res = await pushAgentToCloud(supabaseClient, restoredAgent);
+      if (res && res.success === false) {
+        console.error('Failed to restore agent in cloud:', res.error);
       }
     }
 
@@ -78,21 +150,22 @@ export default function RecycleBinView() {
 
   // Permanently delete staff
   const handlePermanentDeleteAgent = async (agent) => {
+    if (!canPermanentDelete) return denyPermanentDelete();
     if (!window.confirm(lang === 'TH' ? `⚠️ คำเตือน: คุณต้องการลบพนักงาน [${agent.name}] ออกจากระบบอย่างถาวรใช่หรือไม่? การกระทำนี้ไม่สามารถย้อนกลับได้!` : `Permanently delete agent [${agent.name}]? This cannot be undone!`)) return;
 
-    const updated = agents.filter(a => a.id !== agent.id);
-    setAgents(updated);
-
     if (supabaseClient) {
-      try {
-        await supabaseClient
-          .from('mc_agents')
-          .delete()
-          .eq('id', agent.id);
-      } catch (err) {
-        console.error('Failed to permanently delete agent in cloud:', err);
+      const { error } = await supabaseClient
+        .from('mc_agents')
+        .delete()
+        .eq('id', agent.id);
+      if (error) {
+        console.error('Failed to permanently delete agent in cloud:', error);
+        alert(lang === 'TH' ? `❌ ลบไม่สำเร็จ: ${error.message}` : `❌ Delete failed: ${error.message}`);
+        return;
       }
     }
+
+    setAgents(agents.filter(a => a.id !== agent.id));
 
     writeLog('STAFF_AUDIT', `ลบบัญชีพนักงาน [${agent.name}] ถาวรออกจากฐานข้อมูล`, 'danger', activeAgentName);
   };
@@ -127,43 +200,47 @@ export default function RecycleBinView() {
 
   // Permanently delete single customer
   const handlePermanentDeleteCustomer = async (customerId, nameOrUser) => {
+    if (!canPermanentDelete) return denyPermanentDelete();
     if (!window.confirm(lang === 'TH' ? `⚠️ ยืนยันการลบลูกค้า [${nameOrUser}] ออกจากฐานข้อมูลอย่างถาวร? ข้อมูลจะไม่สามารถกู้คืนได้อีก` : `Permanently delete [${nameOrUser}]? Cannot be undone.`)) return;
 
-    const updatedDeleted = deletedCustomers.filter(c => c.id !== customerId);
-    setDeletedCustomers(updatedDeleted);
-
-    if (supabaseClient) {
-      try {
-        await supabaseClient
-          .from('mc_customers')
-          .delete()
-          .eq('id', customerId);
-      } catch (err) {
-        console.error('Failed to permanently delete customer from cloud:', err);
+    if (supabaseClient && customerId) {
+      const { error } = await supabaseClient
+        .from('mc_customers')
+        .delete()
+        .eq('id', customerId);
+      if (error) {
+        console.error('Failed to permanently delete customer from cloud:', error);
+        alert(lang === 'TH' ? `❌ ลบไม่สำเร็จ: ${error.message}` : `❌ Delete failed: ${error.message}`);
+        return;
       }
     }
+
+    setDeletedCustomers(deletedCustomers.filter(c => c.id !== customerId));
 
     writeLog('CUSTOMER_PURGE', `ลบข้อมูลลูกค้า [${nameOrUser}] ถาวรออกจากระบบ`, 'danger', activeAgentName);
   };
 
   // Empty all customers in recycle bin
   const handleClearAllRecycleBin = async () => {
+    if (!canPermanentDelete) return denyPermanentDelete();
     if (deletedCustomers.length === 0) return;
     if (!window.confirm(lang === 'TH' ? `⚠️ คุณต้องการล้างถังขยะลูกค้าทั้งหมด (${deletedCustomers.length} รายการ) ถาวรใช่หรือไม่?` : `Purge all ${deletedCustomers.length} deleted customers permanently?`)) return;
 
-    const idsToDelete = deletedCustomers.map(c => c.id);
-    setDeletedCustomers([]);
+    const idsToDelete = deletedCustomers.map(c => c.id).filter(Boolean);
 
     if (supabaseClient && idsToDelete.length > 0) {
-      try {
-        await supabaseClient
-          .from('mc_customers')
-          .delete()
-          .in('id', idsToDelete);
-      } catch (err) {
-        console.error('Failed to purge customers from cloud:', err);
+      const { error } = await supabaseClient
+        .from('mc_customers')
+        .delete()
+        .in('id', idsToDelete);
+      if (error) {
+        console.error('Failed to purge customers from cloud:', error);
+        alert(lang === 'TH' ? `❌ ล้างถังขยะไม่สำเร็จ: ${error.message}` : `❌ Purge failed: ${error.message}`);
+        return;
       }
     }
+
+    setDeletedCustomers([]);
 
     writeLog('CUSTOMER_PURGE', `ล้างถังขยะลูกค้าทั้งหมด ${idsToDelete.length} รายการถาวร`, 'danger', activeAgentName);
   };
@@ -251,9 +328,9 @@ export default function RecycleBinView() {
               </span>
             </h3>
             <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '4px 0 0 0' }}>
-              {lang === 'TH' 
-                ? 'รายการที่ถูกลบจะถูกเปลี่ยนสถานะเป็น "อยู่ในถังขยะ (Archived)" และเก็บรักษาไว้นาน 30 วัน คุณสามารถกด "กู้คืน" กลับเข้าสู่ระบบได้ทุกเมื่อ' 
-                : 'Deleted records are kept safely in the Recycle Bin for 30 days before permanent removal. You can restore them anytime.'}
+              {lang === 'TH'
+                ? `รายการที่ถูกลบจะถูกเปลี่ยนสถานะเป็น "อยู่ในถังขยะ (Archived)" และเก็บรักษาไว้นาน ${recycleRetentionDays} วัน คุณสามารถกด "กู้คืน" กลับเข้าสู่ระบบได้ทุกเมื่อก่อนหมดอายุ`
+                : `Deleted records are kept in the Recycle Bin for ${recycleRetentionDays} days before they become eligible for purge. You can restore them anytime before then.`}
             </p>
           </div>
         </div>
@@ -303,6 +380,83 @@ export default function RecycleBinView() {
         </div>
       </div>
 
+      {/* Data Retention Policy Bar */}
+      <div style={{
+        marginTop: '16px',
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: '12px',
+        padding: '12px 16px',
+        borderRadius: '12px',
+        background: theme === 'light' ? '#fff7ed' : 'rgba(245, 158, 11, 0.08)',
+        border: theme === 'light' ? '1px solid #fed7aa' : '1px solid rgba(245, 158, 11, 0.25)'
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '12.5px' }}>
+          <Clock style={{ width: '15px', height: '15px', color: '#f59e0b' }} />
+          <strong style={{ color: 'var(--text-main)' }}>
+            {lang === 'TH' ? 'นโยบายเก็บรักษาข้อมูล:' : 'Retention policy:'}
+          </strong>
+          <select
+            className="select-input"
+            value={recycleRetentionDays}
+            disabled={!canPermanentDelete}
+            onChange={(e) => handleChangeRetention(e.target.value)}
+            style={{ padding: '4px 10px', fontSize: '12px', fontWeight: 700, cursor: canPermanentDelete ? 'pointer' : 'not-allowed' }}
+            title={canPermanentDelete ? '' : (lang === 'TH' ? 'ต้องมีสิทธิ์ลบถาวรจึงจะเปลี่ยนได้' : 'Requires permanent delete permission')}
+          >
+            {RECYCLE_RETENTION_OPTIONS.map(d => (
+              <option key={d} value={d}>{lang === 'TH' ? `เก็บไว้ ${d} วัน` : `Keep ${d} days`}</option>
+            ))}
+          </select>
+          <span style={{
+            padding: '3px 10px',
+            borderRadius: '20px',
+            fontSize: '11.5px',
+            fontWeight: 700,
+            background: totalExpired > 0 ? 'rgba(239, 68, 68, 0.15)' : 'rgba(16, 185, 129, 0.12)',
+            color: totalExpired > 0 ? '#ef4444' : '#10b981'
+          }}>
+            {totalExpired > 0
+              ? (lang === 'TH' ? `⌛ หมดอายุแล้ว ${totalExpired} รายการ (ลูกค้า ${expiredCustomers.length} / พนักงาน ${expiredAgents.length})` : `⌛ ${totalExpired} expired (${expiredCustomers.length} customers / ${expiredAgents.length} staff)`)
+              : (lang === 'TH' ? '✅ ยังไม่มีรายการหมดอายุ' : '✅ Nothing expired')}
+          </span>
+        </div>
+
+        {canPermanentDelete ? (
+          <button
+            type="button"
+            onClick={handlePurgeExpired}
+            disabled={totalExpired === 0 || isPurging}
+            style={{
+              padding: '7px 14px',
+              fontSize: '12px',
+              fontWeight: 700,
+              borderRadius: '8px',
+              border: '1px solid rgba(239, 68, 68, 0.35)',
+              background: totalExpired === 0 || isPurging ? 'rgba(148, 163, 184, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+              color: totalExpired === 0 || isPurging ? 'var(--text-muted)' : '#ef4444',
+              cursor: totalExpired === 0 || isPurging ? 'not-allowed' : 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px'
+            }}
+          >
+            <Trash style={{ width: '13px', height: '13px' }} />
+            <span>
+              {isPurging
+                ? (lang === 'TH' ? '⏳ กำลังล้าง...' : 'Purging...')
+                : (lang === 'TH' ? `ล้างถังขยะที่หมดอายุ (Purge Expired) (${totalExpired})` : `Purge Expired (${totalExpired})`)}
+            </span>
+          </button>
+        ) : (
+          <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+            🔒 {lang === 'TH' ? 'การลบถาวรต้องใช้สิทธิ์ "ลบถาวร / ล้างข้อมูลเก่า"' : 'Permanent delete requires the "Permanent Delete / Purge" permission'}
+          </span>
+        )}
+      </div>
+
       {/* Tab 1: Archived Staff */}
       {recycleBinTab === 'agents' && (
         <div style={{ marginTop: '16px' }}>
@@ -327,9 +481,7 @@ export default function RecycleBinView() {
                 </thead>
                 <tbody>
                   {archivedAgents.map(a => {
-                    const archivedTime = a.archivedAt ? new Date(a.archivedAt).getTime() : Date.now();
-                    const elapsedDays = Math.floor((Date.now() - archivedTime) / (1000 * 60 * 60 * 24));
-                    const remainingDays = Math.max(0, 30 - elapsedDays);
+                    const remainingDays = calculateRetentionDaysRemaining(a.archivedAt, recycleRetentionDays);
                     return (
                       <tr key={a.id}>
                         <td>
@@ -381,8 +533,9 @@ export default function RecycleBinView() {
                             <RotateCcw style={{ width: '12px', height: '12px' }} />
                             <span>{lang === 'TH' ? 'กู้คืน' : 'Restore'}</span>
                           </button>
-                          <button
+                          {canPermanentDelete && <button
                             type="button"
+                            title={lang === 'TH' ? 'ลบถาวร' : 'Delete permanently'}
                             onClick={() => handlePermanentDeleteAgent(a)}
                             style={{
                               border: 'none',
@@ -394,7 +547,7 @@ export default function RecycleBinView() {
                             }}
                           >
                             <Trash2 style={{ width: '12px', height: '12px' }} />
-                          </button>
+                          </button>}
                         </td>
                       </tr>
                     );
@@ -410,7 +563,7 @@ export default function RecycleBinView() {
       {recycleBinTab === 'customers' && (
         <div style={{ marginTop: '16px' }}>
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
-            {deletedCustomers.length > 0 && (
+            {deletedCustomers.length > 0 && canPermanentDelete && (
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -455,9 +608,7 @@ export default function RecycleBinView() {
                 </thead>
                 <tbody>
                   {deletedCustomers.map(dc => {
-                    const deletedTime = dc.deletedAt ? new Date(dc.deletedAt).getTime() : Date.now();
-                    const elapsedDays = Math.floor((Date.now() - deletedTime) / (1000 * 60 * 60 * 24));
-                    const remainingDays = Math.max(0, 30 - elapsedDays);
+                    const remainingDays = calculateRetentionDaysRemaining(dc.deletedAt, recycleRetentionDays);
                     return (
                       <tr key={dc.id || dc.deletedAt}>
                         <td>
@@ -504,8 +655,9 @@ export default function RecycleBinView() {
                             <RotateCcw style={{ width: '12px', height: '12px' }} />
                             <span>{lang === 'TH' ? 'กู้คืน' : 'Restore'}</span>
                           </button>
-                          <button
+                          {canPermanentDelete && <button
                             type="button"
+                            title={lang === 'TH' ? 'ลบถาวร' : 'Delete permanently'}
                             onClick={() => handlePermanentDeleteCustomer(dc.id, dc.fullName || dc.username || dc.id)}
                             style={{
                               border: 'none',
@@ -517,7 +669,7 @@ export default function RecycleBinView() {
                             }}
                           >
                             <Trash2 style={{ width: '12px', height: '12px' }} />
-                          </button>
+                          </button>}
                         </td>
                       </tr>
                     );

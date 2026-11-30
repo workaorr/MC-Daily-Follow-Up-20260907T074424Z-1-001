@@ -18,7 +18,8 @@ const formatExcelDateTime = (val) => {
     }
 };
 
-export const exportCustomersToExcel = (targetList, filename = 'MC_Customer_List.xlsx', lang = 'TH') => {
+export const exportCustomersToExcel = (targetList, filename = 'MC_Customer_List.xlsx', lang = 'TH', { includeFinancials = true } = {}) => {
+    const depositKey = lang === 'TH' ? 'ยอดเงินสะสม (บาท)' : 'Total Deposits (THB)';
     if (!targetList || targetList.length === 0) {
         alert(lang === 'TH' ? 'ไม่มีข้อมูลสำหรับส่งออก Excel' : 'No data available for Excel export');
         return;
@@ -32,7 +33,7 @@ export const exportCustomersToExcel = (targetList, filename = 'MC_Customer_List.
                 .join(', ')
             : '-';
 
-        return {
+        const row = {
             [lang === 'TH' ? 'ลำดับ' : 'No.']: i + 1,
             [lang === 'TH' ? 'วันที่สมัคร/เพิ่ม' : 'Date Added']: c.createdAt ? formatExcelDateTime(c.createdAt) : (c.registrationDate || '-'),
             [lang === 'TH' ? 'ชื่อ-นามสกุล' : 'Full Name']: c.fullName || '-',
@@ -44,17 +45,19 @@ export const exportCustomersToExcel = (targetList, filename = 'MC_Customer_List.
             [lang === 'TH' ? 'ผู้แนะนำ (Referrer)' : 'Referrer']: c.referrer || '-',
             [lang === 'TH' ? 'ผู้ดูแลหลัก (Owner)' : 'Owner Agent']: c.createdBy || '-',
             [lang === 'TH' ? 'กลุ่มสถานะลูกค้า (KPI)' : 'Customer Segment (KPI)']: getCustomerKpiCategory(c, lang),
-            [lang === 'TH' ? 'ยอดเงินสะสม (บาท)' : 'Total Deposits (THB)']: Number(c.totalDeposit) || 0,
+            [depositKey]: Number(c.totalDeposit) || 0,
             [lang === 'TH' ? 'สถานะการฝาก' : 'Deposit Status']: c.hasDeposited ? (lang === 'TH' ? 'ฝากแล้ว' : 'Deposited') : (lang === 'TH' ? 'ยังไม่ฝาก' : 'Pending Deposit'),
             [lang === 'TH' ? 'รอบเดือน' : 'Campaign Month']: c.campaignMonth || '-',
             [lang === 'TH' ? 'การติดตามลูกค้า' : 'Follow-Up']: followUpDays,
             [lang === 'TH' ? 'โน้ตรายละเอียด' : 'Notes']: c.notes || '-'
         };
+        if (!includeFinancials) delete row[depositKey];
+        return row;
     });
 
     const worksheet = XLSX.utils.json_to_sheet(rows);
 
-    worksheet['!cols'] = [
+    const colWidths = [
         { wch: 6 },  // No
         { wch: 18 }, // Date Added
         { wch: 22 }, // Name
@@ -72,6 +75,7 @@ export const exportCustomersToExcel = (targetList, filename = 'MC_Customer_List.
         { wch: 24 }, // Follow Up
         { wch: 30 }  // Notes
     ];
+    worksheet['!cols'] = includeFinancials ? colWidths : colWidths.filter((_, i) => i !== 11);
 
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, lang === 'TH' ? 'รายชื่อลูกค้า' : 'Customers');
@@ -90,13 +94,16 @@ export const sanitizeCsvCell = (val) => {
     return `"${str.replace(/"/g, '""')}"`;
 };
 
-export const exportCustomersToCSV = (targetList, filename = 'MC_Customer_List.csv', lang = 'TH') => {
+export const exportCustomersToCSV = (targetList, filename = 'MC_Customer_List.csv', lang = 'TH', { includeFinancials = true } = {}) => {
     if (!targetList || targetList.length === 0) {
         alert(lang === 'TH' ? 'ไม่มีข้อมูลสำหรับดาวน์โหลด CSV' : 'No data available for CSV export');
         return;
     }
 
-    const headers = [
+    const DEPOSIT_COL = 12;
+    const dropFinancial = (arr) => includeFinancials ? arr : arr.filter((_, i) => i !== DEPOSIT_COL);
+
+    const headers = dropFinancial([
         'ID',
         lang === 'TH' ? 'วันที่คีย์สมัคร' : 'Registration Date',
         lang === 'TH' ? 'รอบเดือน' : 'Campaign Month',
@@ -113,7 +120,7 @@ export const exportCustomersToCSV = (targetList, filename = 'MC_Customer_List.cs
         lang === 'TH' ? 'สถานะการฝาก' : 'Deposit Status',
         lang === 'TH' ? 'ประวัติการติ๊กตาม (1-31)' : 'Follow-Up Days (1-31)',
         lang === 'TH' ? 'โน้ตรายละเอียด' : 'Notes'
-    ];
+    ]);
 
     const rows = targetList.map(c => {
         const followUpDays = c.followUp
@@ -123,7 +130,7 @@ export const exportCustomersToCSV = (targetList, filename = 'MC_Customer_List.cs
                 .join('; ')
             : '';
 
-        return [
+        return dropFinancial([
             c.id,
             c.createdAt ? c.createdAt.substring(0, 10) : (c.registrationDate || ''),
             c.campaignMonth || '',
@@ -140,7 +147,7 @@ export const exportCustomersToCSV = (targetList, filename = 'MC_Customer_List.cs
             c.hasDeposited ? (lang === 'TH' ? 'ฝากแล้ว' : 'Deposited') : (lang === 'TH' ? 'ยังไม่ฝาก' : 'Pending Deposit'),
             sanitizeCsvCell(followUpDays),
             sanitizeCsvCell(c.notes || '')
-        ];
+        ]);
     });
 
     const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');

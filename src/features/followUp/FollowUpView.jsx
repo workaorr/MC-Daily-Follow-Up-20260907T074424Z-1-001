@@ -5,6 +5,7 @@ import { DaysGrid } from './DaysGrid';
 import { QUICK_REMARK_PRESETS } from '../../constants/presets';
 import { formatChannelDisplayName, isOverdue3Days, isDueTodayFollowUp, getFollowUpDueReason, getStagnantDepositInfo, getCustomerFollowUpDaysCount, getCustomerCycleFollowUpDaysCount, isTenDaysFollowUpCompleted, isFollowUpCycleCompleted } from '../../utils/customerFormatters';
 import { getCurrentMonthStr } from '../../utils/dateFormatters';
+import { formatMoney } from '../../utils/permissionEvaluator';
 import { pushCustomerToCloud } from '../../services/supabase';
 import { SearchInput } from '../../components/common';
 import { 
@@ -35,7 +36,8 @@ export default function FollowUpView() {
     supabaseClient,
     writeLog,
     followUpCycleDays = 10,
-    updateFollowUpCycleDays
+    updateFollowUpCycleDays,
+    canViewFinancials
   } = useApp();
 
   const currentMonthStr = getCurrentMonthStr();
@@ -342,7 +344,7 @@ export default function FollowUpView() {
 • ลูกค้าตอบกลับ/กำลังคุย: ${stats.repliedCount} คน
 • ปิดการฝากได้สำเร็จ: ${stats.closedDepositCount} คน
 
-💰 ยอดเงินฝากรวมวันนี้: ฿${Number(stats.closedDepositAmount || 0).toLocaleString()}
+💰 ยอดเงินฝากรวมวันนี้: ${formatMoney(Number(stats.closedDepositAmount || 0), canViewFinancials)}
 ━━━━━━━━━━━━━━━━━━
 #MCDailyFollowUp #รายงานประจำวัน`;
   };
@@ -914,7 +916,7 @@ export default function FollowUpView() {
                   💰 {lang === 'TH' ? 'ยอดเงินสะสมรวม:' : 'Total Deposit:'}
                 </span>
                 <span style={{ fontSize: '14.5px', fontWeight: 900, color: '#10b981' }}>
-                  ฿{displayTotalDeposit.toLocaleString()}
+                  {formatMoney(displayTotalDeposit, canViewFinancials)}
                 </span>
               </div>
               <div style={{
@@ -930,7 +932,7 @@ export default function FollowUpView() {
                   🎯 {lang === 'TH' ? 'เช็กยอดธุรกรรมรวม (FTD):' : 'Checked (FTD):'}
                 </span>
                 <span style={{ fontSize: '14.5px', fontWeight: 900, color: '#22c55e' }}>
-                  ฿{displayTotalCheckedDeposit.toLocaleString()}
+                  {formatMoney(displayTotalCheckedDeposit, canViewFinancials)}
                 </span>
               </div>
               <button
@@ -1022,13 +1024,13 @@ export default function FollowUpView() {
                       {lang === 'TH' ? 'รวมยอดสะสม' : 'Total Dep'}
                     </span>
                     <span style={{ fontSize: '13px', fontWeight: 900, color: '#10b981', whiteSpace: 'nowrap' }}>
-                      ฿{displayTotalDeposit.toLocaleString()}
+                      {formatMoney(displayTotalDeposit, canViewFinancials)}
                     </span>
                   </div>
                 </th>
                 <th style={{ width: '220px', minWidth: '215px', textAlign: 'center', padding: '6px 4px', fontSize: '11px', color: 'var(--text-muted)', fontWeight: 600 }}>
                   {displayDepositedCount > 0 ? (
-                    lang === 'TH' ? `เฉลี่ย ฿${Math.round(displayTotalDeposit / displayDepositedCount).toLocaleString()}/คนฝาก` : `Avg ฿${Math.round(displayTotalDeposit / displayDepositedCount).toLocaleString()}/dep`
+                    lang === 'TH' ? `เฉลี่ย ${formatMoney(Math.round(displayTotalDeposit / displayDepositedCount), canViewFinancials)}/คนฝาก` : `Avg ${formatMoney(Math.round(displayTotalDeposit / displayDepositedCount), canViewFinancials)}/dep`
                   ) : '-'}
                 </th>
                 <th style={{ width: '100px', minWidth: '95px', maxWidth: '110px', textAlign: 'center', padding: '6px 4px' }}>
@@ -1046,7 +1048,7 @@ export default function FollowUpView() {
                       {lang === 'TH' ? 'รวมเช็กยอด (FTD)' : 'Checked (FTD)'}
                     </span>
                     <span style={{ fontSize: '13px', fontWeight: 900, color: '#10b981', whiteSpace: 'nowrap' }}>
-                      ฿{displayTotalCheckedDeposit.toLocaleString()}
+                      {formatMoney(displayTotalCheckedDeposit, canViewFinancials)}
                     </span>
                   </div>
                 </th>
@@ -1359,7 +1361,7 @@ export default function FollowUpView() {
                       </td>
 
                       <td style={{ width: '90px', minWidth: '85px', textAlign: 'center', whiteSpace: 'nowrap' }}>
-                        <strong>฿{(cust.totalDeposit || 0).toLocaleString()}</strong>
+                        <strong>{formatMoney((cust.totalDeposit || 0), canViewFinancials)}</strong>
                       </td>
 
                       <td style={{ width: '220px', minWidth: '215px', verticalAlign: 'middle', padding: '8px 4px', textAlign: 'center', whiteSpace: 'nowrap' }}>
@@ -1376,7 +1378,7 @@ export default function FollowUpView() {
                       <td id={custIdx === 0 ? 'tour-deposit-status' : undefined} style={{ width: '100px', minWidth: '95px', maxWidth: '110px', textAlign: 'center', whiteSpace: 'nowrap', padding: '6px 4px' }}>
                         {cust.hasDeposited ? (
                           <span className="badge badge-saved" style={{ padding: '3px 6px', fontSize: '10.5px', whiteSpace: 'nowrap' }}>
-                            {lang === 'TH' ? `🟢 ฝากแล้ว (฿${(cust.returnedDepositAmount || cust.totalDeposit || 0).toLocaleString()})` : `🟢 Deposited (฿${(cust.returnedDepositAmount || cust.totalDeposit || 0).toLocaleString()})`}
+                            {lang === 'TH' ? `🟢 ฝากแล้ว (${formatMoney((cust.returnedDepositAmount || cust.totalDeposit || 0), canViewFinancials)})` : `🟢 Deposited (${formatMoney((cust.returnedDepositAmount || cust.totalDeposit || 0), canViewFinancials)})`}
                           </span>
                         ) : isCycleCompleted ? (
                           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
@@ -1573,16 +1575,16 @@ export default function FollowUpView() {
                     </strong>
                   </td>
                   <td style={{ width: '90px', minWidth: '85px', textAlign: 'center', whiteSpace: 'nowrap', padding: '12px 6px', color: '#10b981', fontSize: '13.5px', fontWeight: 900 }}>
-                    ฿{displayTotalDeposit.toLocaleString()}
+                    {formatMoney(displayTotalDeposit, canViewFinancials)}
                   </td>
                   <td style={{ textAlign: 'center', padding: '12px 6px', fontSize: '11px', color: 'var(--text-muted)' }}>
                     {displayDepositedCount > 0 ? (
-                      lang === 'TH' ? `เฉลี่ย ฿${Math.round(displayTotalDeposit / displayDepositedCount).toLocaleString()}/คนฝาก` : `Avg ฿${Math.round(displayTotalDeposit / displayDepositedCount).toLocaleString()}/dep`
+                      lang === 'TH' ? `เฉลี่ย ${formatMoney(Math.round(displayTotalDeposit / displayDepositedCount), canViewFinancials)}/คนฝาก` : `Avg ${formatMoney(Math.round(displayTotalDeposit / displayDepositedCount), canViewFinancials)}/dep`
                     ) : '-'}
                   </td>
                   <td style={{ width: '100px', minWidth: '95px', maxWidth: '110px', textAlign: 'center', whiteSpace: 'nowrap', padding: '10px 4px' }}>
                     <div style={{ color: '#10b981', fontSize: '13px', fontWeight: 900 }}>
-                      ฿{displayTotalCheckedDeposit.toLocaleString()}
+                      {formatMoney(displayTotalCheckedDeposit, canViewFinancials)}
                     </div>
                     <span className="badge badge-saved" style={{ padding: '2px 6px', fontSize: '10px', marginTop: '2px', display: 'inline-block' }}>
                       {lang === 'TH' ? `🟢 ฝากแล้ว ${displayDepositedCount}` : `🟢 ${displayDepositedCount} Dep`}

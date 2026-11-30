@@ -5,6 +5,7 @@ import { DailyTrendChart } from './DailyTrendChart';
 import { AgentTargetChart } from './AgentTargetChart';
 import { getTodayLocalDateStr, getCurrentMonthStr } from '../../utils/dateFormatters';
 import { exportCustomersToExcel } from '../../utils/exportExcel';
+import { formatMoney } from '../../utils/permissionEvaluator';
 import { getChannelIcon } from '../../constants/channels';
 import { formatChannelDisplayName } from '../../utils/customerFormatters';
 import { 
@@ -48,7 +49,10 @@ export const DashboardView = () => {
         theme,
         setShowChangePasscodeModal,
         teamMonthlyTargets,
-        saveMonthlyTargets
+        saveMonthlyTargets,
+        canExport,
+        canViewFinancials,
+        writeLog
     } = useApp();
 
     const [depositMetricMode, setDepositMetricMode] = useState('TOTAL'); // 'TOTAL' or 'FIRST'
@@ -421,9 +425,10 @@ export const DashboardView = () => {
                             })()}
                         </div>
 
-                        {/* Export Excel Button */}
-                        <button 
-                            className="btn" 
+                        {/* Export Excel Button (requires canExport) */}
+                        {canExport && (
+                        <button
+                            className="btn"
                             style={{ 
                                 padding: '7px 16px', 
                                 fontSize: '12px', 
@@ -440,12 +445,14 @@ export const DashboardView = () => {
                             }}
                             onClick={() => {
                                 const monthSuffix = selectedMonth === 'ALL' ? 'All' : selectedMonth;
-                                exportCustomersToExcel(filteredCustomers, `MC_Customer_List_${monthSuffix}.xlsx`);
+                                exportCustomersToExcel(filteredCustomers, `MC_Customer_List_${monthSuffix}.xlsx`, lang, selectedMonth, { includeFinancials: canViewFinancials });
+                                writeLog('EXPORT_EXCEL', `ส่งออกข้อมูลลูกค้าจากแดชบอร์ด (${filteredCustomers.length} คน) เดือน ${monthSuffix}${canViewFinancials ? '' : ' [ไม่รวมยอดเงิน]'}`, 'info', activeAgentName);
                             }}
                         >
                             <FileSpreadsheet size={15} />
                             <span>{lang === 'TH' ? 'ดาวน์โหลด Excel (.xlsx)' : 'Export Excel (.xlsx)'}</span>
                         </button>
+                        )}
                     </div>
                 </div>
             </div>
@@ -597,11 +604,11 @@ export const DashboardView = () => {
                             </span>
                             <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px', flexWrap: 'wrap', marginTop: '2px' }}>
                                 <span style={{ fontSize: '28px', fontWeight: 900, color: '#10b981', letterSpacing: '-0.5px' }}>
-                                    ฿{displayDepositValue.toLocaleString()}
+                                    {formatMoney(displayDepositValue, canViewFinancials)}
                                 </span>
                                 {currentTeamTarget > 0 && (
                                     <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-muted)' }}>
-                                        / {lang === 'TH' ? 'เป้าทีม' : 'Target'} ฿{currentTeamTarget.toLocaleString()}
+                                        / {lang === 'TH' ? 'เป้าทีม' : 'Target'} {formatMoney(currentTeamTarget, canViewFinancials)}
                                     </span>
                                 )}
                             </div>
@@ -694,7 +701,7 @@ export const DashboardView = () => {
                                 gap: '6px'
                             }}>
                                 <Target size={15} style={{ color: '#a855f7' }} />
-                                <span>{lang === 'TH' ? `🎯 เป้าหมายทีม: ฿${currentTeamTarget.toLocaleString()}` : `🎯 Team Goal: ฿${currentTeamTarget.toLocaleString()}`}</span>
+                                <span>{lang === 'TH' ? `🎯 เป้าหมายทีม: ${formatMoney(currentTeamTarget, canViewFinancials)}` : `🎯 Team Goal: ${formatMoney(currentTeamTarget, canViewFinancials)}`}</span>
                             </div>
                         ) : null}
                     </div>
@@ -761,12 +768,12 @@ export const DashboardView = () => {
                                         color: '#10b981',
                                         border: '1px solid rgba(16, 185, 129, 0.35)'
                                     }}>
-                                        🎉 {lang === 'TH' ? `ทะลุเป้าหมายแล้ว! (+฿${Math.abs(teamTargetRemaining).toLocaleString()})` : `Target Exceeded! (+฿${Math.abs(teamTargetRemaining).toLocaleString()})`}
+                                        🎉 {lang === 'TH' ? `ทะลุเป้าหมายแล้ว! (+${formatMoney(Math.abs(teamTargetRemaining), canViewFinancials)})` : `Target Exceeded! (+${formatMoney(Math.abs(teamTargetRemaining), canViewFinancials)})`}
                                     </span>
                                 ) : (
                                     <span style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 600 }}>
                                         {lang === 'TH' ? `ขาดอีก ` : `Remaining: `}
-                                        <strong style={{ color: '#fbbf24' }}>฿{teamTargetRemaining.toLocaleString()}</strong>
+                                        <strong style={{ color: '#fbbf24' }}>{formatMoney(teamTargetRemaining, canViewFinancials)}</strong>
                                         {lang === 'TH' ? ' จะถึงเป้า' : ' to goal'}
                                     </span>
                                 )}
@@ -803,14 +810,14 @@ export const DashboardView = () => {
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', fontSize: '11.5px', color: 'var(--text-muted)' }}>
                             <span>
                                 {lang === 'TH'
-                                    ? `ทำได้แล้ว: ฿${displayDepositValue.toLocaleString()} จากเป้าหมายรวม ฿${currentTeamTarget.toLocaleString()}`
-                                    : `Achieved: ฿${displayDepositValue.toLocaleString()} / ฿${currentTeamTarget.toLocaleString()}`}
+                                    ? `ทำได้แล้ว: ${formatMoney(displayDepositValue, canViewFinancials)} จากเป้าหมายรวม ${formatMoney(currentTeamTarget, canViewFinancials)}`
+                                    : `Achieved: ${formatMoney(displayDepositValue, canViewFinancials)} / ${formatMoney(currentTeamTarget, canViewFinancials)}`}
                             </span>
                             {dailyPaceStats && (
                                 <span style={{ color: theme === 'light' ? '#0284c7' : '#7dd3fc', fontWeight: 600 }}>
                                     💡 {lang === 'TH'
-                                        ? `เฉลี่ยต้องทำเพิ่มอีกวันละ ~฿${dailyPaceStats.dailyRequired.toLocaleString()} (เหลืออีก ${dailyPaceStats.remainingDays} วันในเดือนนี้)`
-                                        : `Need ~฿${dailyPaceStats.dailyRequired.toLocaleString()}/day (${dailyPaceStats.remainingDays} days left)`}
+                                        ? `เฉลี่ยต้องทำเพิ่มอีกวันละ ~${formatMoney(dailyPaceStats.dailyRequired, canViewFinancials)} (เหลืออีก ${dailyPaceStats.remainingDays} วันในเดือนนี้)`
+                                        : `Need ~${formatMoney(dailyPaceStats.dailyRequired, canViewFinancials)}/day (${dailyPaceStats.remainingDays} days left)`}
                                 </span>
                             )}
                         </div>
@@ -833,10 +840,10 @@ export const DashboardView = () => {
                                     </span>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                                         <span style={{ fontWeight: 700, color: '#34d399' }}>
-                                            ฿{myPersonalStat.activeDeposit.toLocaleString()}
+                                            {formatMoney(myPersonalStat.activeDeposit, canViewFinancials)}
                                         </span>
                                         <span style={{ color: 'var(--text-muted)' }}>
-                                            / ฿{myPersonalStat.monthlyTarget.toLocaleString()}
+                                            / {formatMoney(myPersonalStat.monthlyTarget, canViewFinancials)}
                                         </span>
                                         <span style={{
                                             fontWeight: 800,
@@ -980,7 +987,7 @@ export const DashboardView = () => {
                                             </div>
                                             <div style={{ minWidth: '85px', borderLeft: theme === 'light' ? '1px solid #e2e8f0' : '1px solid rgba(255,255,255,0.08)', paddingLeft: '12px' }}>
                                                 <span style={{ fontSize: '13px', fontWeight: 800, color: '#f59e0b' }}>
-                                                    ฿{dispAmt.toLocaleString()}
+                                                    {formatMoney(dispAmt, canViewFinancials)}
                                                 </span>
                                             </div>
                                         </div>

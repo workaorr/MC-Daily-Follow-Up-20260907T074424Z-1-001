@@ -1,6 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Target, Trophy, Users, Pencil } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import { formatMoney } from '../../utils/permissionEvaluator';
 
 export const AgentTargetChart = ({
     agentTargetChartData = [],
@@ -10,6 +12,7 @@ export const AgentTargetChart = ({
     lang = 'TH',
     theme = 'dark'
 }) => {
+    const { canViewFinancials } = useApp();
     const [hoveredName, setHoveredName] = useState(null);
     const [tooltipPos, setTooltipPos] = useState({ top: 0, left: 0, placeBelow: false });
     const [showOnlyWithTargetOrDeposit, setShowOnlyWithTargetOrDeposit] = useState(false);
@@ -357,7 +360,7 @@ export const AgentTargetChart = ({
                                             fontWeight: 800,
                                             color: row.actualDeposit > 0 ? '#10b981' : 'var(--text-muted)'
                                         }}>
-                                            ฿{row.actualDeposit.toLocaleString()}
+                                            {formatMoney(row.actualDeposit, canViewFinancials)}
                                         </span>
                                     </div>
 
@@ -389,7 +392,7 @@ export const AgentTargetChart = ({
                                             color: row.targetAmount > 0 ? (isLight ? '#7c3aed' : '#c084fc') : 'var(--text-muted)'
                                         }}>
                                             {row.targetAmount > 0
-                                                ? `฿${row.targetAmount.toLocaleString()}`
+                                                ? `${formatMoney(row.targetAmount, canViewFinancials)}`
                                                 : (lang === 'TH' ? 'ยังไม่ตั้งเป้า' : 'No target')}
                                         </span>
                                     </div>
@@ -412,8 +415,8 @@ export const AgentTargetChart = ({
                                             </span>
                                             <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
                                                 {row.isExceeded
-                                                    ? `+฿${(row.actualDeposit - row.targetAmount).toLocaleString()}`
-                                                    : (lang === 'TH' ? `ขาด ฿${row.remaining.toLocaleString()}` : `-฿${row.remaining.toLocaleString()}`)}
+                                                    ? `+${formatMoney((row.actualDeposit - row.targetAmount), canViewFinancials)}`
+                                                    : (lang === 'TH' ? `ขาด ${formatMoney(row.remaining, canViewFinancials)}` : `-${formatMoney(row.remaining, canViewFinancials)}`)}
                                             </span>
                                         </div>
                                     ) : hasSupervisorAccess && onOpenTargetModal ? (
@@ -471,16 +474,16 @@ export const AgentTargetChart = ({
                         <span style={{ width: '12px', height: '8px', borderRadius: '4px', background: '#10b981', display: 'inline-block' }} />
                         <span>
                             {depositMetricMode === 'FIRST'
-                                ? (lang === 'TH' ? `ยอดฝากจริง FTD (รวม ฿${summaryCounts.totalActual.toLocaleString()})` : `Actual FTD (฿${summaryCounts.totalActual.toLocaleString()})`)
-                                : (lang === 'TH' ? `ยอดฝากจริง (รวม ฿${summaryCounts.totalActual.toLocaleString()})` : `Actual Deposits (฿${summaryCounts.totalActual.toLocaleString()})`)}
+                                ? (lang === 'TH' ? `ยอดฝากจริง FTD (รวม ${formatMoney(summaryCounts.totalActual, canViewFinancials)})` : `Actual FTD (${formatMoney(summaryCounts.totalActual, canViewFinancials)})`)
+                                : (lang === 'TH' ? `ยอดฝากจริง (รวม ${formatMoney(summaryCounts.totalActual, canViewFinancials)})` : `Actual Deposits (${formatMoney(summaryCounts.totalActual, canViewFinancials)})`)}
                         </span>
                     </span>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                         <span style={{ width: '12px', height: '7px', borderRadius: '4px', background: '#8b5cf6', opacity: 0.8, display: 'inline-block' }} />
                         <span>
                             {lang === 'TH'
-                                ? `เป้าหมายรายบุคคล (รวม ฿${summaryCounts.totalIndividualTargets.toLocaleString()})`
-                                : `Individual Targets (฿${summaryCounts.totalIndividualTargets.toLocaleString()})`}
+                                ? `เป้าหมายรายบุคคล (รวม ${formatMoney(summaryCounts.totalIndividualTargets, canViewFinancials)})`
+                                : `Individual Targets (${formatMoney(summaryCounts.totalIndividualTargets, canViewFinancials)})`}
                         </span>
                     </span>
                 </div>
@@ -531,11 +534,11 @@ export const AgentTargetChart = ({
                             <span style={{ color: '#34d399' }}>
                                 🟢 {depositMetricMode === 'FIRST' ? (lang === 'TH' ? 'ยอดฝาก (FTD):' : 'FTD:') : (lang === 'TH' ? 'ยอดฝากจริง:' : 'Actual:')}
                             </span>
-                            <strong>฿{hoveredItem.actualDeposit.toLocaleString()}</strong>
+                            <strong>{formatMoney(hoveredItem.actualDeposit, canViewFinancials)}</strong>
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
                             <span style={{ color: '#c084fc' }}>🟣 {lang === 'TH' ? 'เป้าหมาย:' : 'Target:'}</span>
-                            <strong>{hoveredItem.targetAmount > 0 ? `฿${hoveredItem.targetAmount.toLocaleString()}` : '-'}</strong>
+                            <strong>{hoveredItem.targetAmount > 0 ? `${formatMoney(hoveredItem.targetAmount, canViewFinancials)}` : '-'}</strong>
                         </div>
                         {hoveredItem.targetAmount > 0 && (
                             <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
@@ -543,7 +546,7 @@ export const AgentTargetChart = ({
                                     {hoveredItem.isExceeded ? (lang === 'TH' ? '🎉 เกินเป้า:' : '🎉 Exceeded:') : (lang === 'TH' ? '⏳ ขาดอีก:' : '⏳ Remaining:')}
                                 </span>
                                 <strong style={{ color: hoveredItem.isExceeded ? '#34d399' : '#fbbf24' }}>
-                                    ฿{Math.abs(hoveredItem.actualDeposit - hoveredItem.targetAmount).toLocaleString()} ({hoveredItem.pct}%)
+                                    {formatMoney(Math.abs(hoveredItem.actualDeposit - hoveredItem.targetAmount), canViewFinancials)} ({hoveredItem.pct}%)
                                 </strong>
                             </div>
                         )}

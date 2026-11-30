@@ -6,6 +6,8 @@ import { DEFAULT_SOURCE_CHANNELS } from '../constants/channels';
 import { getCurrentMonthStr } from '../utils/dateFormatters';
 import { createSupabaseInstance, getStoredSupabaseCredentials, pushAgentToCloud } from '../services/supabase';
 import { createLogEntry, persistLogToCloud } from '../services/auditLogger';
+import { canPerformAction } from '../utils/permissionEvaluator';
+import { RECYCLE_RETENTION_OPTIONS } from '../utils/retentionCalculator';
 
 const AppContext = createContext(null);
 
@@ -173,6 +175,27 @@ export const AppProvider = ({ children }) => {
     const isSupervisor = useMemo(() => {
         return activeAgent?.role === 'SUPERVISOR';
     }, [activeAgent]);
+
+    // --- ADVANCED (GRANULAR) PERMISSIONS ---
+    const canExport = useMemo(() => canPerformAction(activeAgent, 'exportData'), [activeAgent]);
+    const canViewFinancials = useMemo(() => canPerformAction(activeAgent, 'viewFinancials'), [activeAgent]);
+    const canPermanentDelete = useMemo(() => canPerformAction(activeAgent, 'permanentDelete'), [activeAgent]);
+
+    // --- DATA RETENTION POLICY ---
+    const [recycleRetentionDays, setRecycleRetentionDaysState] = useState(() => {
+        try {
+            const saved = Number(localStorage.getItem('mc_recycle_retention_days'));
+            return RECYCLE_RETENTION_OPTIONS.includes(saved) ? saved : RECYCLE_RETENTION_OPTIONS[0];
+        } catch (e) {
+            return RECYCLE_RETENTION_OPTIONS[0];
+        }
+    });
+    const setRecycleRetentionDays = (days) => {
+        const n = Number(days);
+        if (!RECYCLE_RETENTION_OPTIONS.includes(n)) return;
+        setRecycleRetentionDaysState(n);
+        try { localStorage.setItem('mc_recycle_retention_days', String(n)); } catch (e) {}
+    };
 
     // --- MONTHLY DEPOSIT TARGETS ---
     const [teamMonthlyTargets, setTeamMonthlyTargets] = useState(() => {
@@ -788,6 +811,11 @@ export const AppProvider = ({ children }) => {
         setActiveAgentName,
         activeAgent,
         isSupervisor,
+        canExport,
+        canViewFinancials,
+        canPermanentDelete,
+        recycleRetentionDays,
+        setRecycleRetentionDays,
         teamMonthlyTargets,
         setTeamMonthlyTargets,
         saveMonthlyTargets,

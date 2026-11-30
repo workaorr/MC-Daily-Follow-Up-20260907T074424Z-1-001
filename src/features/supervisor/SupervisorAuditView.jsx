@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import MonthlyHeatmap from './MonthlyHeatmap';
 import { formatKeyedDateTime } from '../../utils/dateFormatters';
+import { formatMoney } from '../../utils/permissionEvaluator';
 import { formatChannelDisplayName, isOverdue3Days, isTenDaysFollowUpCompleted } from '../../utils/customerFormatters';
 import { 
   ShieldAlert, 
@@ -26,7 +27,8 @@ export default function SupervisorAuditView() {
     setSelectedMonth,
     daysInMonth,
     setSelectedCustForModal,
-    setViewMode
+    setViewMode,
+    canViewFinancials
   } = useApp();
 
   const [auditSearchQuery, setAuditSearchQuery] = useState('');
@@ -428,12 +430,12 @@ export default function SupervisorAuditView() {
                       <MonthlyHeatmap customer={cust} />
                     </td>
                     <td style={{ textAlign: 'right', fontWeight: 800, color: theme === 'light' ? '#0f172a' : '#ffffff', fontSize: '13px' }}>
-                      ฿{(cust.totalDeposit || 0).toLocaleString()}
+                      {formatMoney((cust.totalDeposit || 0), canViewFinancials)}
                     </td>
                     <td style={{ textAlign: 'center' }}>
                       {cust.hasDeposited ? (
                         <span className="badge badge-saved">
-                          {lang === 'TH' ? `🟢 ฝากแล้ว (฿${(cust.returnedDepositAmount || cust.totalDeposit || 0).toLocaleString()})` : `🟢 Deposited (฿${(cust.returnedDepositAmount || cust.totalDeposit || 0).toLocaleString()})`}
+                          {lang === 'TH' ? `🟢 ฝากแล้ว (${formatMoney((cust.returnedDepositAmount || cust.totalDeposit || 0), canViewFinancials)})` : `🟢 Deposited (${formatMoney((cust.returnedDepositAmount || cust.totalDeposit || 0), canViewFinancials)})`}
                         </span>
                       ) : isTenDaysFollowUpCompleted(cust) ? (
                         <span className="badge badge-cycle-completed" title={lang === 'TH' ? 'ติดตามครบ 10 วันแล้วยังไม่มียอดฝากเงิน (หมดรอบติดตาม 10 วัน)' : '10-day follow-up completed with no deposit'}>
@@ -471,11 +473,11 @@ export default function SupervisorAuditView() {
                     </strong>
                   </td>
                   <td style={{ textAlign: 'right', fontWeight: 900, color: '#10b981', fontSize: '13.5px', padding: '12px 14px' }}>
-                    ฿{totalAccumulatedDeposit.toLocaleString()}
+                    {formatMoney(totalAccumulatedDeposit, canViewFinancials)}
                   </td>
                   <td style={{ textAlign: 'center', padding: '10px 6px' }}>
                     <div style={{ color: '#10b981', fontSize: '13px', fontWeight: 900 }}>
-                      ฿{totalFirstDeposit.toLocaleString()}
+                      {formatMoney(totalFirstDeposit, canViewFinancials)}
                     </div>
                     <span className="badge badge-saved" style={{ padding: '2px 6px', fontSize: '10px', marginTop: '2px', display: 'inline-block' }}>
                       {lang === 'TH' ? `🟢 ฝากแล้ว ${totalDeposited}` : `🟢 ${totalDeposited} Dep`}

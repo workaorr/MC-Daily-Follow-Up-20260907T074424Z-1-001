@@ -55,6 +55,23 @@ export const pushCustomerToCloud = async (supabaseClient, cust) => {
             };
         }
 
+        // Soft-delete (Recycle Bin) marker: the loader reads `_archived.isArchived`
+        // from follow_up / follow_up_by_month, so it must be written to both,
+        // and cleared on restore so a stale marker can't resurrect the deletion.
+        const isSoftDeleted = Boolean(cust.isDeleted || cust.deletedAt);
+        const archivedMeta = isSoftDeleted
+            ? {
+                isArchived: true,
+                archivedAt: cust.deletedAt || new Date().toISOString(),
+                archivedBy: cust.deletedBy || cust.updatedBy || 'Supervisor'
+            }
+            : null;
+        cleanFollowUp._archived = archivedMeta;
+        const cleanFollowUpByMonth = {
+            ...(typeof cust.followUpByMonth === 'object' && cust.followUpByMonth !== null ? cust.followUpByMonth : {}),
+            _archived: archivedMeta
+        };
+
         const payload = {
             id: cust.id,
             created_at: cust.createdAt || new Date().toISOString(),
@@ -68,7 +85,7 @@ export const pushCustomerToCloud = async (supabaseClient, cust) => {
             created_by: cust.createdBy || 'ระบบกลาง',
             campaign_month: cust.campaignMonth || new Date().toISOString().substring(0, 7),
             follow_up: cleanFollowUp,
-            follow_up_by_month: cust.followUpByMonth || {},
+            follow_up_by_month: cleanFollowUpByMonth,
             notes: cust.notes || '',
             has_deposited: Boolean(cust.hasDeposited),
             returned_deposit_amount: parseFloat(cust.returnedDepositAmount || 0) || 0,
