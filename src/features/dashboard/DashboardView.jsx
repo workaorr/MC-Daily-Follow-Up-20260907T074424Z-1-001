@@ -190,7 +190,8 @@ export const DashboardView = () => {
 
     // Open Target Modal helper
     const openTargetModal = (monthOverride = null) => {
-        if (!hasSupervisorAccess) return;
+        // Targets are money figures: also require canViewFinancials
+        if (!hasSupervisorAccess || !canViewFinancials) return;
         const targetM = monthOverride || (selectedMonth === 'ALL' ? getCurrentMonthStr() : selectedMonth);
         setEditingTargetMonth(targetM);
         const existingTeam = parseFloat(teamMonthlyTargets?.[targetM] || 0) || 0;
@@ -659,7 +660,7 @@ export const DashboardView = () => {
                             <strong style={{ color: '#10b981', fontSize: '15px', fontWeight: 900 }}>{depositCr}%</strong>
                         </div>
 
-                        {hasSupervisorAccess ? (
+                        {hasSupervisorAccess && canViewFinancials ? (
                             <button
                                 type="button"
                                 onClick={() => openTargetModal()}
@@ -903,7 +904,7 @@ export const DashboardView = () => {
                 agentTargetChartData={agentTargetChartData}
                 depositMetricMode={depositMetricMode}
                 hasSupervisorAccess={hasSupervisorAccess}
-                onOpenTargetModal={() => openTargetModal()}
+                onOpenTargetModal={canViewFinancials ? () => openTargetModal() : undefined}
                 lang={lang}
                 theme={theme}
             />
@@ -1004,7 +1005,7 @@ export const DashboardView = () => {
             </div>
 
             {/* Monthly Deposit Target Setting Modal (Supervisor Only) */}
-            {showTargetModal && hasSupervisorAccess && typeof document !== 'undefined' && createPortal(
+            {showTargetModal && hasSupervisorAccess && canViewFinancials && typeof document !== 'undefined' && createPortal(
                 <div
                     className="modal-overlay"
                     style={{ zIndex: 1400 }}
