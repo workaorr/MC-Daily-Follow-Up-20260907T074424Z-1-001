@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from './context/AppContext';
+import UndoToast from './components/common/UndoToast';
 
 // Common Shell Components
 import { 
@@ -142,6 +143,9 @@ export default function App() {
                 isOpen={isManualOpen}
                 onClose={() => setIsManualOpen(false)}
             />
+
+            {/* Undo bar (10-second window after an action) */}
+            <UndoToast />
         </div>
     );
 }

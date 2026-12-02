@@ -6,6 +6,7 @@ import { QUICK_REMARK_PRESETS } from '../../constants/presets';
 import { formatChannelDisplayName, isOverdue3Days, isDueTodayFollowUp, getFollowUpDueReason, getStagnantDepositInfo, getCustomerFollowUpDaysCount, getCustomerCycleFollowUpDaysCount, isTenDaysFollowUpCompleted, isFollowUpCycleCompleted } from '../../utils/customerFormatters';
 import { getCurrentMonthStr } from '../../utils/dateFormatters';
 import { formatMoney } from '../../utils/permissionEvaluator';
+import { pairChanges, customerLabel } from '../../utils/undoManager';
 import { pushCustomerToCloud } from '../../services/supabase';
 import { SearchInput } from '../../components/common';
 import { 
@@ -35,6 +36,7 @@ export default function FollowUpView() {
     setSelectedCustForModal,
     supabaseClient,
     writeLog,
+    registerUndo,
     followUpCycleDays = 10,
     updateFollowUpCycleDays,
     canViewFinancials
@@ -257,6 +259,13 @@ export default function FollowUpView() {
     });
 
     setCustomers(updated);
+    const target = customers.find(c => c.id === customerId);
+    registerUndo({
+      label: lang === 'TH'
+        ? `เปลี่ยนการติ๊กติดตาม ${customerLabel(target)} วันที่ ${dayNum}`
+        : `Toggled follow-up ${customerLabel(target)} day ${dayNum}`,
+      items: pairChanges(customers, updated, [customerId])
+    });
   };
 
   // Quick LINE status change
@@ -279,6 +288,13 @@ export default function FollowUpView() {
     });
 
     setCustomers(updated);
+    const target = customers.find(c => c.id === customerId);
+    registerUndo({
+      label: lang === 'TH'
+        ? `เปลี่ยนสถานะไลน์เล็ก ${customerLabel(target)} เป็น "${newStatus}"`
+        : `Changed LINE status ${customerLabel(target)} to "${newStatus}"`,
+      items: pairChanges(customers, updated, [customerId])
+    });
   };
 
   // Quick note save (auto-ticks today's follow-up when a remark is saved)
@@ -327,6 +343,13 @@ export default function FollowUpView() {
     setCustomers(updated);
     setQuickEditCustId(null);
     setQuickNoteText('');
+    const target = customers.find(c => c.id === customerId);
+    registerUndo({
+      label: lang === 'TH'
+        ? `บันทึกโน้ต ${customerLabel(target)}`
+        : `Saved note ${customerLabel(target)}`,
+      items: pairChanges(customers, updated, [customerId])
+    });
   };
 
   const copyToClipboard = (text, label) => {
@@ -463,6 +486,12 @@ export default function FollowUpView() {
       });
 
       setCustomers(updatedCustomers);
+      registerUndo({
+        label: lang === 'TH'
+          ? `โอนเคสลูกค้า ${count} คน ให้ ${targetReassignAgent}`
+          : `Reassigned ${count} customers to ${targetReassignAgent}`,
+        items: pairChanges(customers, updatedCustomers, selectedCustIdsForReassign)
+      });
 
       const logMsg = `👑 หัวหน้า [${activeAgentName || 'Supervisor'}] ได้โอนย้ายเคสลูกค้าหมู่ (${count} คน) ให้กับ [${targetReassignAgent}] ${reassignRemark.trim() ? `(หมายเหตุ: "${reassignRemark.trim()}")` : ''}`;
       writeLog('CUSTOMER_REASSIGN', logMsg, 'warning', activeAgentName || 'Supervisor');
@@ -471,7 +500,6 @@ export default function FollowUpView() {
       setIsReassignConfirmModalOpen(false);
       setSelectedCustIdsForReassign([]);
       setReassignRemark('');
-      alert(lang === 'TH' ? `✅ โอนย้ายเคสลูกค้า ${count} คน ให้กับ "${targetReassignAgent}" สำเร็จเรียบร้อยแล้ว!` : `✅ Successfully reassigned ${count} customers to "${targetReassignAgent}"!`);
     } catch (err) {
       console.error('Bulk reassign error:', err);
       setIsReassigning(false);
@@ -519,16 +547,19 @@ export default function FollowUpView() {
       }
 
       setCustomers(prev => prev.map(c => c.id === reactivateCust.id ? updatedCust : c));
+      registerUndo({
+        label: lang === 'TH'
+          ? `เริ่มรอบติดตามใหม่ (รอบที่ ${nextCycleNum}) ${customerLabel(reactivateCust)}`
+          : `Reactivated ${customerLabel(reactivateCust)} (cycle ${nextCycleNum})`,
+        items: [{ before: customers.find(c => c.id === reactivateCust.id) || reactivateCust, after: updatedCust }]
+      });
 
       const logMsg = `🔄 เจ้าหน้าที่ [${activeAgentName || 'MC Agent'}] เริ่มรอบติดตามใหม่ (รอบที่ ${nextCycleNum}) ให้กับลูกค้า [@${reactivateCust.username || reactivateCust.fullName || reactivateCust.phone}] เหตุผล: "${finalReason}"`;
       writeLog('CUSTOMER_REACTIVATED', logMsg, 'info', activeAgentName || 'MC Agent');
 
       setIsReactivating(false);
       setReactivateCust(null);
-      alert(lang === 'TH' 
-        ? `✅ ฟื้นคืนชีพเคสสำเร็จ! เริ่มรอบติดตามใหม่ (รอบที่ ${nextCycleNum}) ให้กับคุณ ${reactivateCust.fullName || reactivateCust.username} เรียบร้อยแล้ว เคสจะกลับเข้าสู่คิวงาน "ต้องติดตามวันนี้"` 
-        : `✅ Lead reactivated for Cycle ${nextCycleNum}! Customer returned to Daily Follow-Up queue.`
-      );
+      // Success is shown in the Undo bar (an alert here would eat the 10-second undo window)
     } catch (err) {
       console.error('Reactivate customer error:', err);
       setIsReactivating(false);

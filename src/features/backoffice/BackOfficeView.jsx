@@ -9,6 +9,7 @@ import { hashPasscode } from '../../utils/auth';
 import { pushAgentToCloud, pushCustomerToCloud } from '../../services/supabase';
 import { exportCustomersToCSV, exportCustomersToExcel } from '../../utils/exportCsv';
 import { formatMoney } from '../../utils/permissionEvaluator';
+import { pairChanges, customerLabel } from '../../utils/undoManager';
 import { 
   ShieldAlert, 
   ShieldCheck, 
@@ -61,6 +62,7 @@ export default function BackOfficeView() {
     setViewMode,
     supabaseClient,
     writeLog,
+    registerUndo,
     canExport,
     canViewFinancials
   } = useApp();
@@ -422,10 +424,11 @@ export default function BackOfficeView() {
       activeAgentName || 'Supervisor'
     );
 
-    alert(lang === 'TH' 
-      ? `✅ ย้ายลูกค้า ${count} คนไปยังถังขยะระบบสำเร็จเรียบร้อยแล้ว!` 
-      : `✅ Successfully moved ${count} customers to Recycle Bin!`
-    );
+    registerUndo({
+      kind: 'softDelete',
+      label: lang === 'TH' ? `ลบลูกค้า ${count} รายการแล้ว` : `Deleted ${count} customers`,
+      items: pairChanges(customers, softDeletedList, selectedBoCustIds)
+    });
   };
 
   // Bulk Channel Change Handler
@@ -461,10 +464,12 @@ export default function BackOfficeView() {
       activeAgentName || 'Supervisor'
     );
 
-    alert(lang === 'TH' 
-      ? `✅ เปลี่ยนช่องทางการตลาดเป็น "${formatChannelDisplayName(bulkTargetChannel, lang)}" ให้กับลูกค้า ${count} คน สำเร็จเรียบร้อยแล้ว!` 
-      : `✅ Successfully updated channel to "${formatChannelDisplayName(bulkTargetChannel, lang)}" for ${count} customers!`
-    );
+    registerUndo({
+      label: lang === 'TH'
+        ? `เปลี่ยนช่องทางเป็น "${formatChannelDisplayName(bulkTargetChannel, lang)}" ให้ลูกค้า ${count} คนแล้ว`
+        : `Changed channel to "${formatChannelDisplayName(bulkTargetChannel, lang)}" for ${count} customers`,
+      items: pairChanges(customers, updated, selectedBoCustIds)
+    });
   };
 
   // Staff Management Handlers
@@ -650,6 +655,11 @@ export default function BackOfficeView() {
     setCustomers(customers.filter(c => c.id !== customerId));
     setDeletedCustomers(prev => [softDeleted, ...(Array.isArray(prev) ? prev.filter(p => p.id !== customerId) : [])]);
     writeLog('CUSTOMER_DELETE', `ย้ายลูกค้า [${username || customerId}] ไปยังถังขยะ`, 'warning', activeAgentName);
+    registerUndo({
+      kind: 'softDelete',
+      label: lang === 'TH' ? `ลบลูกค้า ${customerLabel(target)} แล้ว` : `Deleted ${customerLabel(target)}`,
+      items: [{ before: target, after: softDeleted }]
+    });
   };
 
   // Full System JSON Backup

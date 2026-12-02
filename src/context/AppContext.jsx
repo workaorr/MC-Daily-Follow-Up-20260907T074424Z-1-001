@@ -4,7 +4,8 @@ import { SUPABASE_CONFIG, APP_CONFIG } from '../constants/config';
 import { DEFAULT_AGENTS, normalizeAgent } from '../constants/defaultAgents';
 import { DEFAULT_SOURCE_CHANNELS } from '../constants/channels';
 import { getCurrentMonthStr } from '../utils/dateFormatters';
-import { createSupabaseInstance, getStoredSupabaseCredentials, pushAgentToCloud } from '../services/supabase';
+import { createSupabaseInstance, getStoredSupabaseCredentials, pushAgentToCloud, pushCustomerToCloud } from '../services/supabase';
+import { splitUndoConflicts, buildRestoredCustomer, customerLabel } from '../utils/undoManager';
 import { createLogEntry, persistLogToCloud } from '../services/auditLogger';
 import { canPerformAction } from '../utils/permissionEvaluator';
 import { RECYCLE_RETENTION_OPTIONS } from '../utils/retentionCalculator';
@@ -358,6 +359,92 @@ export const AppProvider = ({ children }) => {
         if (client) {
             persistLogToCloud(entry, client);
         }
+    };
+
+    // --- UNDO (10-second window, latest action only) ---
+    // registerUndo({ label, kind: 'update' | 'softDelete', items: [{ before, after }] })
+    const [undoEntry, setUndoEntry] = useState(null);
+    const [undoNotice, setUndoNotice] = useState(null);
+    const customersRef = useRef(customers);
+    const deletedCustomersRef = useRef(deletedCustomers);
+    useEffect(() => { customersRef.current = customers; }, [customers]);
+    useEffect(() => { deletedCustomersRef.current = deletedCustomers; }, [deletedCustomers]);
+
+    const registerUndo = ({ label, kind = 'update', items }) => {
+        const validItems = (items || []).filter(i => i && i.before && i.after);
+        if (validItems.length === 0) return;
+        setUndoNotice(null);
+        setUndoEntry({
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            label,
+            kind,
+            items: validItems,
+            createdAt: Date.now()
+        });
+    };
+
+    const dismissUndo = () => setUndoEntry(null);
+
+    const handledUndoIdsRef = useRef(new Set());
+    const performUndo = () => {
+        const entry = undoEntry;
+        // Guard against double-trigger (fast double-click / repeated Ctrl+Z before re-render)
+        if (!entry || handledUndoIdsRef.current.has(entry.id)) return;
+        handledUndoIdsRef.current.add(entry.id);
+        setUndoEntry(null);
+
+        const operator = activeAgentName || 'MC Agent';
+        const { ok, conflicts } = splitUndoConflicts(entry, customersRef.current, deletedCustomersRef.current);
+
+        const conflictText = conflicts.slice(0, 5).map(c =>
+            `${customerLabel(c.item.before)}${c.changedBy ? ` (โดย ${c.changedBy})` : ''}`
+        ).join(', ') + (conflicts.length > 5 ? ` และอีก ${conflicts.length - 5} เคส` : '');
+
+        if (conflicts.length > 0) {
+            if (ok.length === 0) {
+                alert(lang === 'TH'
+                    ? `⚠️ เลิกทำไม่ได้: เคสนี้ถูกแก้ไขหลังจากนั้นแล้ว\n\n${conflictText}\n\nระบบจะไม่เขียนทับการแก้ไขที่เกิดขึ้นภายหลัง กรุณาตรวจสอบและแก้ไขเองอีกครั้ง`
+                    : `⚠️ Cannot undo: these records were changed afterwards\n\n${conflictText}\n\nOther people's work was not overwritten.`);
+                writeLog('UNDO_BLOCKED', `⛔ เลิกทำไม่สำเร็จ: ${entry.label} · มีการแก้ไขเคสหลังจากนั้นแล้ว: ${conflictText}`, 'warning', operator);
+                return;
+            }
+            const proceed = window.confirm(lang === 'TH'
+                ? `⚠️ มี ${conflicts.length} เคสที่ถูกแก้ไขหลังจากนั้นแล้ว จะไม่ถูกเลิกทำ (ไม่เขียนทับการแก้ไขที่เกิดขึ้นภายหลัง):\n${conflictText}\n\nเลิกทำเฉพาะ ${ok.length} เคสที่เหลือ?`
+                : `⚠️ ${conflicts.length} records were changed afterwards and will be skipped:\n${conflictText}\n\nUndo the remaining ${ok.length}?`);
+            if (!proceed) return;
+        }
+
+        const nowIso = new Date().toISOString();
+        const restored = ok.map(i => buildRestoredCustomer(i.before, operator, nowIso));
+        const restoredById = new Map(restored.map(r => [r.id, r]));
+
+        if (entry.kind === 'softDelete') {
+            setCustomers(prev => [...restored, ...(Array.isArray(prev) ? prev.filter(c => !restoredById.has(c.id)) : [])]);
+            setDeletedCustomers(prev => (Array.isArray(prev) ? prev : []).filter(c => !restoredById.has(c.id)));
+        } else {
+            setCustomers(prev => (Array.isArray(prev) ? prev : []).map(c => restoredById.get(c.id) || c));
+        }
+
+        const client = supabaseClientRef.current || supabaseClient;
+        if (client) {
+            restored.forEach(r => {
+                Promise.resolve(pushCustomerToCloud(client, r)).catch(err => console.error('Undo cloud push error:', err));
+            });
+        }
+
+        const names = restored.slice(0, 5).map(customerLabel).join(', ') + (restored.length > 5 ? ` และอีก ${restored.length - 5} เคส` : '');
+        writeLog(
+            'UNDO',
+            `↩️ [${operator}] เลิกทำ: ${entry.label} · คืนค่า ${restored.length} เคส (${names})${conflicts.length ? ` · ข้าม ${conflicts.length} เคสที่มีการแก้ไขหลังจากนั้น: ${conflictText}` : ''}`,
+            'warning',
+            operator
+        );
+        setUndoNotice({
+            id: entry.id,
+            text: lang === 'TH'
+                ? `↩️ เลิกทำแล้ว: ${entry.label}${conflicts.length ? ` (ข้าม ${conflicts.length} เคส)` : ''}`
+                : `↩️ Undone: ${entry.label}${conflicts.length ? ` (${conflicts.length} skipped)` : ''}`
+        });
     };
 
     // --- SUPABASE DATA FETCHER ---
@@ -847,6 +934,14 @@ export const AppProvider = ({ children }) => {
         lastKeepAliveTime,
         writeLog,
         fetchDataFromSupabase,
+
+        // Undo
+        undoEntry,
+        undoNotice,
+        setUndoNotice,
+        registerUndo,
+        performUndo,
+        dismissUndo,
 
         // Modals & Tour
         isLoginModalOpen,

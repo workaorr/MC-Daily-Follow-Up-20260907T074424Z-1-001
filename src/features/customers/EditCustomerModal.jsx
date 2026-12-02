@@ -16,7 +16,8 @@ export const EditCustomerModal = () => {
         theme,
         lang,
         supabaseClient,
-        writeLog
+        writeLog,
+        registerUndo
     } = useApp();
 
     if (!selectedCustForModal) return null;
@@ -174,6 +175,14 @@ export const EditCustomerModal = () => {
         const changeDetail = changes.length > 0 ? changes.join(' | ') : 'อัปเดตข้อมูลลูกค้า';
         const custDisplayName = fullNameVal || usernameVal || oldCust.username || `ID#${selectedCustForModal.id}`;
         writeLog('CUSTOMER_AUDIT', `[แก้ไขข้อมูลลูกค้า] คุณ${custDisplayName} -> ${changeDetail}`, 'info', activeAgentName);
+
+        registerUndo({
+            label: lang === 'TH' ? `บันทึกการแก้ไขลูกค้า ${custDisplayName}` : `Saved changes to ${custDisplayName}`,
+            items: [{
+                before: customers.find(c => c.id === selectedCustForModal.id),
+                after: updated.find(c => c.id === selectedCustForModal.id)
+            }]
+        });
 
         setSelectedCustForModal(null);
     };
