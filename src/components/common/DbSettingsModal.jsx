@@ -4,6 +4,7 @@ import { useApp } from '../../context/AppContext';
 import { SUPABASE_CONFIG } from '../../constants/config';
 import { createSupabaseInstance } from '../../services/supabase';
 import { Database, RefreshCw, CheckCircle, AlertTriangle, X } from 'lucide-react';
+import { confirmDialog } from '../../utils/notify';
 
 export const DbSettingsModal = ({ isOpen, onClose }) => {
     const { 
@@ -52,8 +53,8 @@ export const DbSettingsModal = ({ isOpen, onClose }) => {
         if (onClose) onClose();
     };
 
-    const handleResetDefaults = () => {
-        if (window.confirm(lang === 'TH' ? 'รีเซ็ตการตั้งค่าเป็นค่าเริ่มต้นของระบบ?' : 'Reset connection to system defaults?')) {
+    const handleResetDefaults = async () => {
+        if (await confirmDialog(lang === 'TH' ? 'รีเซ็ตการตั้งค่าเป็นค่าเริ่มต้นของระบบ?' : 'Reset connection to system defaults?')) {
             setInputUrl(SUPABASE_CONFIG.DEFAULT_URL);
             setInputKey(SUPABASE_CONFIG.DEFAULT_KEY);
             setTestStatus(null);

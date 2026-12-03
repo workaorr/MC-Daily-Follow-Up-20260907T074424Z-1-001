@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { hashPasscode } from '../../utils/auth';
 import { Key, AlertCircle, Check } from 'lucide-react';
+import { notify } from '../../utils/notify';
 
 export const ChangePasscodeModal = () => {
     const {
@@ -63,7 +64,7 @@ export const ChangePasscodeModal = () => {
             setNewPasscode('');
             setConfirmPasscode('');
             setErrorMsg('');
-            alert(lang === 'TH' 
+            notify(lang === 'TH' 
                 ? `✅ เปลี่ยนรหัสผ่านสำหรับ [${activeAgentName}] สำเร็จแล้ว!\nรหัสผ่านใหม่ถูกเข้ารหัสด้วย SHA-256 + Salt ปลอดภัยสูงสุดเรียบร้อย` 
                 : `✅ Passcode updated successfully for [${activeAgentName}]!`);
         } catch (err) {

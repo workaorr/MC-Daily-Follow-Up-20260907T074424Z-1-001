@@ -31,6 +31,7 @@ import {
   ShieldCheck,
   X
 } from 'lucide-react';
+import { notify, confirmDialog } from '../../utils/notify';
 
 export default function NewCustomerView() {
   const {
@@ -254,7 +255,7 @@ export default function NewCustomerView() {
   // Handle Bulk Lead File Upload & Validation (Supervisor Only)
   const handleBulkFileUpload = (e) => {
     if (!hasSupervisorAccess) {
-      alert(lang === 'TH' ? '⚠️ สิทธิ์เฉพาะหัวหน้างาน (Supervisor) เท่านั้นที่สามารถนำเข้าไฟล์ลูกค้าได้' : '⚠️ Supervisor privilege required.');
+      notify(lang === 'TH' ? '⚠️ สิทธิ์เฉพาะหัวหน้างาน (Supervisor) เท่านั้นที่สามารถนำเข้าไฟล์ลูกค้าได้' : '⚠️ Supervisor privilege required.');
       return;
     }
     const file = e.target.files && e.target.files[0];
@@ -270,7 +271,7 @@ export default function NewCustomerView() {
         const jsonData = XLSX.utils.sheet_to_json(worksheet, { raw: false, defval: '' });
 
         if (!Array.isArray(jsonData) || jsonData.length === 0) {
-          alert(lang === 'TH' ? '⚠️ ไม่พบข้อมูลในไฟล์ที่เลือก กรุณาตรวจสอบไฟล์อีกครั้ง' : '⚠️ No data found in the selected file.');
+          notify(lang === 'TH' ? '⚠️ ไม่พบข้อมูลในไฟล์ที่เลือก กรุณาตรวจสอบไฟล์อีกครั้ง' : '⚠️ No data found in the selected file.');
           return;
         }
 
@@ -508,7 +509,7 @@ export default function NewCustomerView() {
 
       } catch (err) {
         console.error('File parse error:', err);
-        alert(lang === 'TH' ? `เกิดข้อผิดพลาดในการอ่านไฟล์: ${err.message}` : `Cannot parse file: ${err.message}`);
+        notify(lang === 'TH' ? `เกิดข้อผิดพลาดในการอ่านไฟล์: ${err.message}` : `Cannot parse file: ${err.message}`);
       }
     };
     reader.readAsArrayBuffer(file);
@@ -517,7 +518,7 @@ export default function NewCustomerView() {
   // Execute Bulk Lead Import (Supervisor Only)
   const handleExecuteBulkImport = async () => {
     if (!hasSupervisorAccess) {
-      alert(lang === 'TH' ? '⚠️ สิทธิ์เฉพาะหัวหน้างาน (Supervisor) เท่านั้นที่สามารถนำเข้าไฟล์ลูกค้าได้' : '⚠️ Supervisor privilege required.');
+      notify(lang === 'TH' ? '⚠️ สิทธิ์เฉพาะหัวหน้างาน (Supervisor) เท่านั้นที่สามารถนำเข้าไฟล์ลูกค้าได้' : '⚠️ Supervisor privilege required.');
       return;
     }
     if (!bulkPreviewRows || bulkPreviewRows.length === 0 || isImportingBulk) return;
@@ -525,14 +526,14 @@ export default function NewCustomerView() {
     const rowsToImport = bulkPreviewRows.filter(r => skipIssues ? r.isValid : !r.hasError);
 
     if (rowsToImport.length === 0) {
-      alert(lang === 'TH' ? '⚠️ ไม่มีรายการที่พร้อมนำเข้า กรุณาตรวจสอบข้อมูลอีกครั้ง' : '⚠️ No valid records to import.');
+      notify(lang === 'TH' ? '⚠️ ไม่มีรายการที่พร้อมนำเข้า กรุณาตรวจสอบข้อมูลอีกครั้ง' : '⚠️ No valid records to import.');
       return;
     }
 
     const confirmMsg = lang === 'TH' 
       ? `ยืนยันการนำเข้ารายชื่อลูกค้าจำนวน ${rowsToImport.length} คน เข้าสู่พอร์ตงานใช่หรือไม่?` 
       : `Confirm importing ${rowsToImport.length} customer records to portfolio?`;
-    if (!window.confirm(confirmMsg)) return;
+    if (!await confirmDialog(confirmMsg)) return;
 
     setIsImportingBulk(true);
 
@@ -615,7 +616,7 @@ export default function NewCustomerView() {
 
     } catch (err) {
       console.error('Bulk import error:', err);
-      alert(lang === 'TH' ? `เกิดข้อผิดพลาดในการนำเข้า: ${err.message}` : `Import failed: ${err.message}`);
+      notify(lang === 'TH' ? `เกิดข้อผิดพลาดในการนำเข้า: ${err.message}` : `Import failed: ${err.message}`);
     } finally {
       setIsImportingBulk(false);
     }
@@ -1623,7 +1624,7 @@ export default function NewCustomerView() {
                                 onClick={() => {
                                   if (isSelected) {
                                     if (effectiveRoundRobinAgents.length <= 1) {
-                                      alert(lang === 'TH' ? 'ต้องเลือกพนักงานอย่างน้อย 1 คน' : 'At least one agent must be selected');
+                                      notify(lang === 'TH' ? 'ต้องเลือกพนักงานอย่างน้อย 1 คน' : 'At least one agent must be selected');
                                       return;
                                     }
                                     setSelectedRoundRobinAgents(effectiveRoundRobinAgents.filter(n => n !== a.name));

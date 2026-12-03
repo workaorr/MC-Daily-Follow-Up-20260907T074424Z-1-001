@@ -2,10 +2,11 @@
 import * as XLSX from 'xlsx';
 import { formatLineLekDisplay, getCustomerKpiCategory } from './customerFormatters.js';
 import { exportCustomersToCSV, exportExecutiveCSV } from './exportCsv.js';
+import { notify } from './notify';
 
 export const exportCustomersToExcel = (targetList, filename = 'MC_Customer_List.xlsx', lang = 'TH', selectedMonth = 'ALL', { includeFinancials = true } = {}) => {
     if (!targetList || targetList.length === 0) {
-        alert(lang === 'TH' ? 'ไม่มีข้อมูลสำหรับดาวน์โหลด Excel' : 'No data available for Excel export');
+        notify(lang === 'TH' ? 'ไม่มีข้อมูลสำหรับดาวน์โหลด Excel' : 'No data available for Excel export');
         return;
     }
 
@@ -105,7 +106,7 @@ export const exportCustomersToExcel = (targetList, filename = 'MC_Customer_List.
 
 export const exportExecutiveExcel = (reportCusts, selectedMonth, lang = 'TH') => {
     if (!reportCusts || reportCusts.length === 0) {
-        alert(lang === 'TH' ? 'ไม่มีข้อมูลสำหรับส่งออกรายงาน' : 'No data for report export');
+        notify(lang === 'TH' ? 'ไม่มีข้อมูลสำหรับส่งออกรายงาน' : 'No data for report export');
         return;
     }
 

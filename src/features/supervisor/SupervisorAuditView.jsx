@@ -13,6 +13,7 @@ import {
   User, 
   ChevronRight 
 } from 'lucide-react';
+import { notify } from '../../utils/notify';
 
 export default function SupervisorAuditView() {
   const {
@@ -144,7 +145,7 @@ export default function SupervisorAuditView() {
 
   const copyToClipboard = (text, label) => {
     navigator.clipboard.writeText(text);
-    alert(lang === 'TH' ? `คัดลอก ${label}: ${text} สำเร็จ!` : `Copied ${label}: ${text}!`);
+    notify(lang === 'TH' ? `คัดลอก ${label}: ${text} สำเร็จ!` : `Copied ${label}: ${text}!`);
   };
 
   if (!canAudit) {

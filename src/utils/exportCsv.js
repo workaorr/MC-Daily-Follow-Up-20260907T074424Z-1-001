@@ -1,6 +1,7 @@
 // CSV & Excel Exporter with Formula Injection Protection (RFC 4180 + Excel Guard) & UTF-8 BOM
 import * as XLSX from 'xlsx';
 import { formatLineLekDisplay, getCustomerKpiCategory } from './customerFormatters.js';
+import { notify } from './notify';
 
 const formatExcelDateTime = (val) => {
     if (!val) return '-';
@@ -21,7 +22,7 @@ const formatExcelDateTime = (val) => {
 export const exportCustomersToExcel = (targetList, filename = 'MC_Customer_List.xlsx', lang = 'TH', { includeFinancials = true } = {}) => {
     const depositKey = lang === 'TH' ? 'ยอดเงินสะสม (บาท)' : 'Total Deposits (THB)';
     if (!targetList || targetList.length === 0) {
-        alert(lang === 'TH' ? 'ไม่มีข้อมูลสำหรับส่งออก Excel' : 'No data available for Excel export');
+        notify(lang === 'TH' ? 'ไม่มีข้อมูลสำหรับส่งออก Excel' : 'No data available for Excel export');
         return;
     }
 
@@ -96,7 +97,7 @@ export const sanitizeCsvCell = (val) => {
 
 export const exportCustomersToCSV = (targetList, filename = 'MC_Customer_List.csv', lang = 'TH', { includeFinancials = true } = {}) => {
     if (!targetList || targetList.length === 0) {
-        alert(lang === 'TH' ? 'ไม่มีข้อมูลสำหรับดาวน์โหลด CSV' : 'No data available for CSV export');
+        notify(lang === 'TH' ? 'ไม่มีข้อมูลสำหรับดาวน์โหลด CSV' : 'No data available for CSV export');
         return;
     }
 
@@ -156,7 +157,7 @@ export const exportCustomersToCSV = (targetList, filename = 'MC_Customer_List.cs
 
 export const exportLogsToCSV = (logs, filename = 'MC_Audit_Logs.csv', lang = 'TH', activeAgentName = 'System') => {
     if (!logs || logs.length === 0) {
-        alert(lang === 'TH' ? 'ไม่มีประวัติการแก้ไขสำหรับดาวน์โหลด CSV' : 'No audit log data available for CSV export');
+        notify(lang === 'TH' ? 'ไม่มีประวัติการแก้ไขสำหรับดาวน์โหลด CSV' : 'No audit log data available for CSV export');
         return;
     }
 
@@ -182,7 +183,7 @@ export const exportLogsToCSV = (logs, filename = 'MC_Audit_Logs.csv', lang = 'TH
 
 export const exportExecutiveCSV = (reportCusts, selectedMonth, lang = 'TH') => {
     if (!reportCusts || reportCusts.length === 0) {
-        alert(lang === 'TH' ? 'ไม่มีข้อมูลสำหรับส่งออกรายงาน' : 'No data for report export');
+        notify(lang === 'TH' ? 'ไม่มีข้อมูลสำหรับส่งออกรายงาน' : 'No data for report export');
         return;
     }
 

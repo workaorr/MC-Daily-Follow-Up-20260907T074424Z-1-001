@@ -39,6 +39,7 @@ import {
   FileSpreadsheet,
   Download
 } from 'lucide-react';
+import { notify, confirmDialog } from '../../utils/notify';
 
 export default function BackOfficeView() {
   const {
@@ -358,7 +359,7 @@ export default function BackOfficeView() {
   const handleExportFiltered = (format = 'excel', scope = 'auto') => {
     // scope: 'selected' = เฉพาะที่ติ๊กเลือก, 'filtered' = ทั้งหมดตามตัวกรอง, 'auto' = ตามที่มีการเลือก
     if (!canExport) {
-      alert(lang === 'TH' ? '⛔ คุณไม่มีสิทธิ์ส่งออกข้อมูล (canExport)' : '⛔ You do not have export permission');
+      notify(lang === 'TH' ? '⛔ คุณไม่มีสิทธิ์ส่งออกข้อมูล (canExport)' : '⛔ You do not have export permission');
       return;
     }
     const isSelectedScope = scope === 'selected' || (scope === 'auto' && selectedBoCustIds.length > 0);
@@ -367,7 +368,7 @@ export default function BackOfficeView() {
       : sortedAndFilteredBoCustomers;
 
     if (listToExport.length === 0) {
-      alert(lang === 'TH' ? 'ไม่พบข้อมูลลูกค้าสำหรับส่งออก' : 'No customers to export');
+      notify(lang === 'TH' ? 'ไม่พบข้อมูลลูกค้าสำหรับส่งออก' : 'No customers to export');
       return;
     }
 
@@ -395,7 +396,7 @@ export default function BackOfficeView() {
       ? `⚠️ ยืนยันการย้ายลูกค้าที่เลือก (${count} คน) ไปยังถังขยะระบบ (Recycle Bin)?\n\n(คุณสามารถกู้คืนข้อมูลกลับมาได้ตลอดเวลาจากเมนู "ถังขยะระบบ")`
       : `Move selected ${count} customers to Recycle Bin?`;
 
-    if (!window.confirm(confirmMsg)) return;
+    if (!await confirmDialog(confirmMsg)) return;
 
     const nowIso = new Date().toISOString();
     const targetIdSet = new Set(selectedBoCustIds);
@@ -480,12 +481,12 @@ export default function BackOfficeView() {
     const passVal = newStaffPasscode.trim();
 
     if (!nameVal || !usernameVal || !passVal) {
-      alert(lang === 'TH' ? '⚠️ กรุณากรอกข้อมูลพนักงานให้ครบถ้วน' : 'Please fill all fields');
+      notify(lang === 'TH' ? '⚠️ กรุณากรอกข้อมูลพนักงานให้ครบถ้วน' : 'Please fill all fields');
       return;
     }
 
     if (agents.some(a => a.loginUsername && a.loginUsername.toLowerCase() === usernameVal)) {
-      alert(lang === 'TH' ? `⚠️ Login Username "${usernameVal}" ซ้ำกับในระบบ` : `Username "${usernameVal}" already exists`);
+      notify(lang === 'TH' ? `⚠️ Login Username "${usernameVal}" ซ้ำกับในระบบ` : `Username "${usernameVal}" already exists`);
       return;
     }
 
@@ -573,7 +574,7 @@ export default function BackOfficeView() {
 
     const trimmedPass = newPass.trim();
     if (trimmedPass.length < 4 || trimmedPass.length > 6) {
-      alert(lang === 'TH' ? 'รหัสผ่านต้องมีความยาว 4-6 หลัก' : 'Passcode must be 4-6 digits');
+      notify(lang === 'TH' ? 'รหัสผ่านต้องมีความยาว 4-6 หลัก' : 'Passcode must be 4-6 digits');
       return;
     }
 
@@ -597,9 +598,10 @@ export default function BackOfficeView() {
     setAgents(updated);
     localStorage.setItem('mc_agents', JSON.stringify(updated));
     writeLog('AUTH', `👑 หัวหน้า [${activeAgentName}] ได้ทำการปลดล็อกบัญชีและตั้งรหัสผ่านใหม่ให้ [${agent.name}] สำเร็จ`, 'success', activeAgentName);
-    alert(lang === 'TH' 
-      ? `✅ ปลดล็อกบัญชี [${agent.name}] สำเร็จแล้ว!\nรหัสผ่านใหม่คือ: "${trimmedPass}"\nพนักงานสามารถเข้าสู่ระบบด้วยรหัสนี้ได้ทันที` 
-      : `✅ Account [${agent.name}] unlocked successfully!\nNew passcode is: "${trimmedPass}"`);
+    // Stays until closed: the supervisor needs time to read and pass on the new passcode
+    notify.success(lang === 'TH'
+      ? `✅ ปลดล็อกบัญชี [${agent.name}] สำเร็จแล้ว!\nรหัสผ่านใหม่คือ: "${trimmedPass}"\nพนักงานสามารถเข้าสู่ระบบด้วยรหัสนี้ได้ทันที`
+      : `✅ Account [${agent.name}] unlocked successfully!\nNew passcode is: "${trimmedPass}"`, { duration: 0 });
   };
 
   // Channels Management Handlers
@@ -607,7 +609,7 @@ export default function BackOfficeView() {
     const val = newChannelInput.trim().toLowerCase();
     if (!val) return;
     if (sourceChannels.includes(val)) {
-      alert(lang === 'TH' ? 'ช่องทางนี้มีอยู่แล้ว' : 'Channel already exists');
+      notify(lang === 'TH' ? 'ช่องทางนี้มีอยู่แล้ว' : 'Channel already exists');
       return;
     }
     const updated = [...sourceChannels, val];
@@ -628,8 +630,8 @@ export default function BackOfficeView() {
     setNewChannelInput('');
   };
 
-  const handleDeleteChannel = (channelName) => {
-    if (!window.confirm(lang === 'TH' ? `ยืนยันการลบช่องทาง "${channelName}"?` : `Delete channel "${channelName}"?`)) return;
+  const handleDeleteChannel = async (channelName) => {
+    if (!await confirmDialog(lang === 'TH' ? `ยืนยันการลบช่องทาง "${channelName}"?` : `Delete channel "${channelName}"?`)) return;
     const updated = sourceChannels.filter(c => c !== channelName);
     setSourceChannels(updated);
     localStorage.setItem('mc_source_channels', JSON.stringify(updated));
@@ -637,8 +639,8 @@ export default function BackOfficeView() {
   };
 
   // Customer Delete Handler (Soft-delete to Recycle Bin)
-  const handleDeleteCustomer = (customerId, username) => {
-    if (!window.confirm(lang === 'TH' ? `ต้องการย้ายลูกค้า [${username || customerId}] ไปยังถังขยะหรือไม่?` : `Move customer [${username || customerId}] to Recycle Bin?`)) return;
+  const handleDeleteCustomer = async (customerId, username) => {
+    if (!await confirmDialog(lang === 'TH' ? `ต้องการย้ายลูกค้า [${username || customerId}] ไปยังถังขยะหรือไม่?` : `Move customer [${username || customerId}] to Recycle Bin?`)) return;
 
     const target = customers.find(c => c.id === customerId);
     if (!target) return;
@@ -689,15 +691,15 @@ export default function BackOfficeView() {
   // Full System JSON Restore
   const handleFullSystemRestore = (file) => {
     const reader = new FileReader();
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
       try {
         const parsed = JSON.parse(e.target.result);
         if (!parsed || (!parsed.customers && !parsed.agents)) {
-          alert(lang === 'TH' ? '❌ โครงสร้างไฟล์สำรองไม่ถูกต้อง' : 'Invalid backup file structure');
+          notify(lang === 'TH' ? '❌ โครงสร้างไฟล์สำรองไม่ถูกต้อง' : 'Invalid backup file structure');
           return;
         }
 
-        if (!window.confirm(lang === 'TH' ? '⚠️ คำเตือน: การกู้คืนระบบจะแทนที่ข้อมูลเดิมทั้งหมด ยืนยันการดำเนินการ?' : 'Warning: Restore will overwrite existing system data. Proceed?')) return;
+        if (!await confirmDialog(lang === 'TH' ? '⚠️ คำเตือน: การกู้คืนระบบจะแทนที่ข้อมูลเดิมทั้งหมด ยืนยันการดำเนินการ?' : 'Warning: Restore will overwrite existing system data. Proceed?')) return;
 
         if (Array.isArray(parsed.customers)) {
           setCustomers(parsed.customers);
@@ -716,10 +718,10 @@ export default function BackOfficeView() {
           localStorage.setItem('mc_source_channels_meta', JSON.stringify(parsed.sourceChannelsMeta));
         }
 
-        alert(lang === 'TH' ? '✅ กู้คืนระบบสำเร็จสมบูรณ์!' : 'System restore successful!');
+        notify(lang === 'TH' ? '✅ กู้คืนระบบสำเร็จสมบูรณ์!' : 'System restore successful!');
         writeLog('BACKUP_RESTORE', `กู้คืนระบบสำเร็จจากไฟล์ ${file.name}`, 'warning', activeAgentName);
       } catch (err) {
-        alert(lang === 'TH' ? `❌ เกิดข้อผิดพลาดในการอ่านไฟล์: ${err.message}` : `Error reading file: ${err.message}`);
+        notify(lang === 'TH' ? `❌ เกิดข้อผิดพลาดในการอ่านไฟล์: ${err.message}` : `Error reading file: ${err.message}`);
       }
     };
     reader.readAsText(file);

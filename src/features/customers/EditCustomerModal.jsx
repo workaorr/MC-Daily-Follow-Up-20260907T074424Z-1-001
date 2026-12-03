@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { QUICK_REMARK_PRESETS } from '../../constants/presets';
 import { formatKeyedDateTime } from '../../utils/dateFormatters';
 import { Clock, Edit3, MessageSquare, UserCheck } from 'lucide-react';
+import { notify } from '../../utils/notify';
 
 export const EditCustomerModal = () => {
     const {
@@ -51,7 +52,7 @@ export const EditCustomerModal = () => {
 
         // Duplicate username check
         if (usernameVal && customers.some(c => c.id !== selectedCustForModal.id && c.username && c.username.toLowerCase() === usernameVal)) {
-            alert(lang === 'TH' 
+            notify(lang === 'TH' 
                 ? `⚠️ ไม่สามารถบันทึกได้! ยูสเซอร์เนม "${usernameVal}" ซ้ำกับลูกค้ารายอื่นในระบบแล้ว` 
                 : `⚠️ Cannot save! Username "${usernameVal}" already belongs to another customer.`);
             return;
@@ -62,7 +63,7 @@ export const EditCustomerModal = () => {
         if (cleanEditPhone && cleanEditPhone.length >= 8) {
             const dupPhoneCust = customers.find(c => c.id !== selectedCustForModal.id && c.phone && String(c.phone).replace(/\D/g, '') === cleanEditPhone);
             if (dupPhoneCust) {
-                alert(lang === 'TH' 
+                notify(lang === 'TH' 
                     ? `⚠️ ไม่สามารถบันทึกได้! เบอร์โทรศัพท์ "${phoneVal}" ซ้ำกับลูกค้ารายอื่นในระบบแล้ว (ของ: ${dupPhoneCust.fullName ? `${dupPhoneCust.fullName} (ยูสเซอร์: ${dupPhoneCust.username || '-'})` : dupPhoneCust.username || 'ในระบบ'})` 
                     : `⚠️ Cannot save! Phone number "${phoneVal}" already belongs to another customer.`);
                 return;
@@ -80,7 +81,7 @@ export const EditCustomerModal = () => {
                 return cl === cleanEditLineOA;
             });
             if (dupLineCust) {
-                alert(lang === 'TH' 
+                notify(lang === 'TH' 
                     ? `⚠️ ไม่สามารถบันทึกได้! ไลน์ "${lineOAVal}" ซ้ำกับลูกค้ารายอื่นในระบบแล้ว (ของ: ${dupLineCust.fullName ? `${dupLineCust.fullName} (ยูสเซอร์: ${dupLineCust.username || '-'})` : dupLineCust.username || 'ในระบบ'}) โดย 1 บัญชีไลน์ใช้ได้ 1 ยูสเซอร์เท่านั้นครับ` 
                     : `⚠️ Cannot save! LINE ID "${lineOAVal}" already belongs to another customer.`);
                 return;

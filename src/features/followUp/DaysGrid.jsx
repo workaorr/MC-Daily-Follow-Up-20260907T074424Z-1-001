@@ -1,6 +1,7 @@
 // Interactive 1-31 Days Checkmark Grid for MC Agent Follow-Up
 import React from 'react';
 import { useApp } from '../../context/AppContext';
+import { notify } from '../../utils/notify';
 
 export const DaysGrid = ({ 
     customer, 
@@ -28,7 +29,7 @@ export const DaysGrid = ({
     const handleBoxClick = (dayNum) => {
         const isToday = isCurrentMonthView && dayNum === todayDayNum;
         if (!isToday && !isSupervisor) {
-            alert(lang === 'TH' 
+            notify(lang === 'TH' 
                 ? `⚠️ ไม่อนุญาตให้ติ๊กติดตามย้อนหลังหรือล่วงหน้า! คุณสามารถติ๊กติดตามได้เฉพาะวันที่ปัจจุบันเท่านั้น (วันที่ ${todayDayNum})`
                 : `⚠️ Cannot log follow-ups for past or future dates! You can only log follow-ups for today (Day ${todayDayNum})`);
             return;

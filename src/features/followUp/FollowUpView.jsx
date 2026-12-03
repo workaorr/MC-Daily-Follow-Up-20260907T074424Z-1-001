@@ -20,6 +20,7 @@ import {
   AlertCircle,
   Clock
 } from 'lucide-react';
+import { notify } from '../../utils/notify';
 
 export default function FollowUpView() {
   const {
@@ -354,7 +355,7 @@ export default function FollowUpView() {
 
   const copyToClipboard = (text, label) => {
     navigator.clipboard.writeText(text);
-    alert(lang === 'TH' ? `คัดลอก ${label}: ${text} สำเร็จ!` : `Copied ${label}: ${text}!`);
+    notify(lang === 'TH' ? `คัดลอก ${label}: ${text} สำเร็จ!` : `Copied ${label}: ${text}!`);
   };
 
   const buildSummaryTemplate = (stats) => {
@@ -503,7 +504,7 @@ export default function FollowUpView() {
     } catch (err) {
       console.error('Bulk reassign error:', err);
       setIsReassigning(false);
-      alert(lang === 'TH' ? `เกิดข้อผิดพลาดในการโอนย้าย: ${err.message}` : `Reassignment error: ${err.message}`);
+      notify(lang === 'TH' ? `เกิดข้อผิดพลาดในการโอนย้าย: ${err.message}` : `Reassignment error: ${err.message}`);
     }
   };
 
@@ -563,7 +564,7 @@ export default function FollowUpView() {
     } catch (err) {
       console.error('Reactivate customer error:', err);
       setIsReactivating(false);
-      alert(lang === 'TH' ? `เกิดข้อผิดพลาดในการเริ่มรอบใหม่: ${err.message}` : `Error reactivating lead: ${err.message}`);
+      notify(lang === 'TH' ? `เกิดข้อผิดพลาดในการเริ่มรอบใหม่: ${err.message}` : `Error reactivating lead: ${err.message}`);
     }
   };
 
@@ -571,7 +572,7 @@ export default function FollowUpView() {
   const handleCreateSampleCompletedCases = () => {
     const targetCusts = customers.filter(c => !c.deletedAt && !c.hasDeposited && !isFollowUpCycleCompleted(c, followUpCycleDays)).slice(0, 3);
     if (targetCusts.length === 0) {
-      alert(lang === 'TH' ? 'ไม่พบลูกค้ารอฝากเงินที่สามารถจำลองเคสได้' : 'No eligible unconverted customers found');
+      notify(lang === 'TH' ? 'ไม่พบลูกค้ารอฝากเงินที่สามารถจำลองเคสได้' : 'No eligible unconverted customers found');
       return;
     }
 
@@ -606,7 +607,7 @@ export default function FollowUpView() {
 
     setCustomers(updated);
     writeLog('MOCK_CYCLE_TEST', `🧪 หัวหน้า [${activeAgentName || 'Supervisor'}] ได้จำลองข้อมูลติดตามครบ ${followUpCycleDays} วัน ให้กับลูกค้า 3 คน เพื่อทดสอบระบบ`, 'info', activeAgentName || 'Supervisor');
-    alert(lang === 'TH' 
+    notify(lang === 'TH' 
       ? `✅ จำลองเคส "หมดรอบ ${followUpCycleDays} วัน" ให้กับลูกค้า 3 รายการสำเร็จเรียบร้อยแล้ว!` 
       : `✅ Successfully simulated 3 cycle completed cases (${followUpCycleDays} days)!`
     );

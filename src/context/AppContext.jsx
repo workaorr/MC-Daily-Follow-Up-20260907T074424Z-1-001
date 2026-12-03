@@ -9,6 +9,7 @@ import { splitUndoConflicts, buildRestoredCustomer, customerLabel } from '../uti
 import { createLogEntry, persistLogToCloud } from '../services/auditLogger';
 import { canPerformAction } from '../utils/permissionEvaluator';
 import { RECYCLE_RETENTION_OPTIONS } from '../utils/retentionCalculator';
+import { notify, confirmDialog } from '../utils/notify';
 
 const AppContext = createContext(null);
 
@@ -386,7 +387,7 @@ export const AppProvider = ({ children }) => {
     const dismissUndo = () => setUndoEntry(null);
 
     const handledUndoIdsRef = useRef(new Set());
-    const performUndo = () => {
+    const performUndo = async () => {
         const entry = undoEntry;
         // Guard against double-trigger (fast double-click / repeated Ctrl+Z before re-render)
         if (!entry || handledUndoIdsRef.current.has(entry.id)) return;
@@ -394,7 +395,7 @@ export const AppProvider = ({ children }) => {
         setUndoEntry(null);
 
         const operator = activeAgentName || 'MC Agent';
-        const { ok, conflicts } = splitUndoConflicts(entry, customersRef.current, deletedCustomersRef.current);
+        let { ok, conflicts } = splitUndoConflicts(entry, customersRef.current, deletedCustomersRef.current);
 
         const conflictText = conflicts.slice(0, 5).map(c =>
             `${customerLabel(c.item.before)}${c.changedBy ? ` (โดย ${c.changedBy})` : ''}`
@@ -402,16 +403,21 @@ export const AppProvider = ({ children }) => {
 
         if (conflicts.length > 0) {
             if (ok.length === 0) {
-                alert(lang === 'TH'
+                notify(lang === 'TH'
                     ? `⚠️ เลิกทำไม่ได้: เคสนี้ถูกแก้ไขหลังจากนั้นแล้ว\n\n${conflictText}\n\nระบบจะไม่เขียนทับการแก้ไขที่เกิดขึ้นภายหลัง กรุณาตรวจสอบและแก้ไขเองอีกครั้ง`
-                    : `⚠️ Cannot undo: these records were changed afterwards\n\n${conflictText}\n\nOther people's work was not overwritten.`);
+                    : `⚠️ Cannot undo: these records were changed afterwards\n\n${conflictText}\n\nOther people's work was not overwritten.`,
+                    { duration: 10000 });
                 writeLog('UNDO_BLOCKED', `⛔ เลิกทำไม่สำเร็จ: ${entry.label} · มีการแก้ไขเคสหลังจากนั้นแล้ว: ${conflictText}`, 'warning', operator);
                 return;
             }
-            const proceed = window.confirm(lang === 'TH'
+            const proceed = await confirmDialog(lang === 'TH'
                 ? `⚠️ มี ${conflicts.length} เคสที่ถูกแก้ไขหลังจากนั้นแล้ว จะไม่ถูกเลิกทำ (ไม่เขียนทับการแก้ไขที่เกิดขึ้นภายหลัง):\n${conflictText}\n\nเลิกทำเฉพาะ ${ok.length} เคสที่เหลือ?`
-                : `⚠️ ${conflicts.length} records were changed afterwards and will be skipped:\n${conflictText}\n\nUndo the remaining ${ok.length}?`);
+                : `⚠️ ${conflicts.length} records were changed afterwards and will be skipped:\n${conflictText}\n\nUndo the remaining ${ok.length}?`,
+                { title: lang === 'TH' ? 'เลิกทำได้บางส่วน' : 'Partial undo', confirmText: lang === 'TH' ? `เลิกทำ ${ok.length} เคส` : `Undo ${ok.length}` });
             if (!proceed) return;
+            // Re-check: someone may have edited more cases while the dialog was open
+            ({ ok, conflicts } = splitUndoConflicts(entry, customersRef.current, deletedCustomersRef.current));
+            if (ok.length === 0) return;
         }
 
         const nowIso = new Date().toISOString();

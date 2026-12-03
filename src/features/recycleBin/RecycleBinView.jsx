@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   Clock
 } from 'lucide-react';
+import { notify, confirmDialog } from '../../utils/notify';
 
 export default function RecycleBinView() {
   const {
@@ -58,7 +59,7 @@ export default function RecycleBinView() {
   const totalExpired = expiredAgents.length + expiredCustomers.length;
 
   const denyPermanentDelete = () => {
-    alert(lang === 'TH' ? '⛔ ลบถาวรได้เฉพาะ Supervisor ที่มีสิทธิ์ลบถาวรเท่านั้น' : '⛔ Permanent delete is Supervisor-only');
+    notify(lang === 'TH' ? '⛔ ลบถาวรได้เฉพาะ Supervisor ที่มีสิทธิ์ลบถาวรเท่านั้น' : '⛔ Permanent delete is Supervisor-only');
   };
 
   const handleChangeRetention = (days) => {
@@ -75,7 +76,7 @@ export default function RecycleBinView() {
     const msg = lang === 'TH'
       ? `⚠️ ยืนยันการล้างรายการที่หมดอายุ (เกิน ${recycleRetentionDays} วัน) ถาวร?\n\n• ลูกค้า ${expiredCustomers.length} รายการ\n• พนักงาน ${expiredAgents.length} รายการ\n\nข้อมูลจะไม่สามารถกู้คืนได้อีก`
       : `⚠️ Permanently purge expired items (older than ${recycleRetentionDays} days)?\n\n• ${expiredCustomers.length} customers\n• ${expiredAgents.length} staff\n\nThis cannot be undone.`;
-    if (!window.confirm(msg)) return;
+    if (!await confirmDialog(msg)) return;
 
     setIsPurging(true);
     const custIds = expiredCustomers.map(c => c.id).filter(Boolean);
@@ -96,7 +97,7 @@ export default function RecycleBinView() {
     if (errors.length > 0) {
       // Keep local state as-is so the bin still reflects what is in the cloud.
       console.error('Purge expired failed:', errors);
-      alert(lang === 'TH' ? `❌ ล้างข้อมูลไม่สำเร็จ: ${errors.join(' | ')}` : `❌ Purge failed: ${errors.join(' | ')}`);
+      notify(lang === 'TH' ? `❌ ล้างข้อมูลไม่สำเร็จ: ${errors.join(' | ')}` : `❌ Purge failed: ${errors.join(' | ')}`);
       setIsPurging(false);
       return;
     }
@@ -117,7 +118,7 @@ export default function RecycleBinView() {
 
   // Restore staff
   const handleRestoreAgent = async (agent) => {
-    if (!window.confirm(lang === 'TH' ? `ยืนยันการกู้คืนบัญชีพนักงาน [${agent.name}] กลับเข้าสู่ระบบ?` : `Restore agent [${agent.name}]?`)) return;
+    if (!await confirmDialog(lang === 'TH' ? `ยืนยันการกู้คืนบัญชีพนักงาน [${agent.name}] กลับเข้าสู่ระบบ?` : `Restore agent [${agent.name}]?`)) return;
 
     // normalizeAgent reads the archive flag from permissions.isArchived,
     // so it must be cleared there too or the agent returns to the bin on reload.
@@ -151,7 +152,7 @@ export default function RecycleBinView() {
   // Permanently delete staff
   const handlePermanentDeleteAgent = async (agent) => {
     if (!canPermanentDelete) return denyPermanentDelete();
-    if (!window.confirm(lang === 'TH' ? `⚠️ คำเตือน: คุณต้องการลบพนักงาน [${agent.name}] ออกจากระบบอย่างถาวรใช่หรือไม่? การกระทำนี้ไม่สามารถย้อนกลับได้!` : `Permanently delete agent [${agent.name}]? This cannot be undone!`)) return;
+    if (!await confirmDialog(lang === 'TH' ? `⚠️ คำเตือน: คุณต้องการลบพนักงาน [${agent.name}] ออกจากระบบอย่างถาวรใช่หรือไม่? การกระทำนี้ไม่สามารถย้อนกลับได้!` : `Permanently delete agent [${agent.name}]? This cannot be undone!`)) return;
 
     if (supabaseClient) {
       const { error } = await supabaseClient
@@ -160,7 +161,7 @@ export default function RecycleBinView() {
         .eq('id', agent.id);
       if (error) {
         console.error('Failed to permanently delete agent in cloud:', error);
-        alert(lang === 'TH' ? `❌ ลบไม่สำเร็จ: ${error.message}` : `❌ Delete failed: ${error.message}`);
+        notify(lang === 'TH' ? `❌ ลบไม่สำเร็จ: ${error.message}` : `❌ Delete failed: ${error.message}`);
         return;
       }
     }
@@ -172,7 +173,7 @@ export default function RecycleBinView() {
 
   // Restore customer
   const handleRestoreCustomer = async (cust) => {
-    if (!window.confirm(lang === 'TH' ? `ยืนยันการกู้คืนลูกค้า [${cust.fullName || cust.username || cust.id}] กลับเข้าสู่ระบบ?` : `Restore customer [${cust.fullName || cust.username || cust.id}]?`)) return;
+    if (!await confirmDialog(lang === 'TH' ? `ยืนยันการกู้คืนลูกค้า [${cust.fullName || cust.username || cust.id}] กลับเข้าสู่ระบบ?` : `Restore customer [${cust.fullName || cust.username || cust.id}]?`)) return;
 
     const restoredCust = {
       ...cust,
@@ -201,7 +202,7 @@ export default function RecycleBinView() {
   // Permanently delete single customer
   const handlePermanentDeleteCustomer = async (customerId, nameOrUser) => {
     if (!canPermanentDelete) return denyPermanentDelete();
-    if (!window.confirm(lang === 'TH' ? `⚠️ ยืนยันการลบลูกค้า [${nameOrUser}] ออกจากฐานข้อมูลอย่างถาวร? ข้อมูลจะไม่สามารถกู้คืนได้อีก` : `Permanently delete [${nameOrUser}]? Cannot be undone.`)) return;
+    if (!await confirmDialog(lang === 'TH' ? `⚠️ ยืนยันการลบลูกค้า [${nameOrUser}] ออกจากฐานข้อมูลอย่างถาวร? ข้อมูลจะไม่สามารถกู้คืนได้อีก` : `Permanently delete [${nameOrUser}]? Cannot be undone.`)) return;
 
     if (supabaseClient && customerId) {
       const { error } = await supabaseClient
@@ -210,7 +211,7 @@ export default function RecycleBinView() {
         .eq('id', customerId);
       if (error) {
         console.error('Failed to permanently delete customer from cloud:', error);
-        alert(lang === 'TH' ? `❌ ลบไม่สำเร็จ: ${error.message}` : `❌ Delete failed: ${error.message}`);
+        notify(lang === 'TH' ? `❌ ลบไม่สำเร็จ: ${error.message}` : `❌ Delete failed: ${error.message}`);
         return;
       }
     }
@@ -224,7 +225,7 @@ export default function RecycleBinView() {
   const handleClearAllRecycleBin = async () => {
     if (!canPermanentDelete) return denyPermanentDelete();
     if (deletedCustomers.length === 0) return;
-    if (!window.confirm(lang === 'TH' ? `⚠️ คุณต้องการล้างถังขยะลูกค้าทั้งหมด (${deletedCustomers.length} รายการ) ถาวรใช่หรือไม่?` : `Purge all ${deletedCustomers.length} deleted customers permanently?`)) return;
+    if (!await confirmDialog(lang === 'TH' ? `⚠️ คุณต้องการล้างถังขยะลูกค้าทั้งหมด (${deletedCustomers.length} รายการ) ถาวรใช่หรือไม่?` : `Purge all ${deletedCustomers.length} deleted customers permanently?`)) return;
 
     const idsToDelete = deletedCustomers.map(c => c.id).filter(Boolean);
 
@@ -235,7 +236,7 @@ export default function RecycleBinView() {
         .in('id', idsToDelete);
       if (error) {
         console.error('Failed to purge customers from cloud:', error);
-        alert(lang === 'TH' ? `❌ ล้างถังขยะไม่สำเร็จ: ${error.message}` : `❌ Purge failed: ${error.message}`);
+        notify(lang === 'TH' ? `❌ ล้างถังขยะไม่สำเร็จ: ${error.message}` : `❌ Purge failed: ${error.message}`);
         return;
       }
     }

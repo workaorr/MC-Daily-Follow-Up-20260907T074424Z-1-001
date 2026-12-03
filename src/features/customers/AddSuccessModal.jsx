@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { formatKeyedDateTime } from '../../utils/dateFormatters';
 import { formatLineLekDisplay } from '../../utils/customerFormatters';
 import { CheckCircle2, Check, Edit3, Trash2, ListTodo } from 'lucide-react';
+import { confirmDialog } from '../../utils/notify';
 
 export const AddSuccessModal = () => {
     const {
@@ -20,10 +21,10 @@ export const AddSuccessModal = () => {
 
     if (!addSuccessModalData) return null;
 
-    const handleCancelAndRemove = () => {
+    const handleCancelAndRemove = async () => {
         const target = addSuccessModalData;
         const displayName = target.fullName || target.username || `ID#${target.id}`;
-        if (window.confirm(lang === 'TH' ? `คุณต้องการยกเลิกและลบเคสลูกค้า "${displayName}" ออกจากระบบใช่หรือไม่?` : `Cancel and delete customer "${displayName}"?`)) {
+        if (await confirmDialog(lang === 'TH' ? `คุณต้องการยกเลิกและลบเคสลูกค้า "${displayName}" ออกจากระบบใช่หรือไม่?` : `Cancel and delete customer "${displayName}"?`)) {
             const nextList = (Array.isArray(customers) ? customers : []).filter(c => c.id !== target.id);
             setCustomers(nextList);
             try { localStorage.setItem('mc_customers', JSON.stringify(nextList)); } catch (e) {}

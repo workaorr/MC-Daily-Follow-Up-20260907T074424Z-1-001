@@ -12,6 +12,7 @@ import {
   CheckCircle, 
   AlertTriangle 
 } from 'lucide-react';
+import { notify, confirmDialog } from '../../utils/notify';
 
 export default function AuditLogsView() {
   const {
@@ -102,7 +103,7 @@ export default function AuditLogsView() {
       }
     } catch (err) {
       console.error('Failed to load more logs:', err);
-      alert(lang === 'TH' ? `เกิดข้อผิดพลาดในการโหลดประวัติ: ${err.message}` : `Error loading logs: ${err.message}`);
+      notify(lang === 'TH' ? `เกิดข้อผิดพลาดในการโหลดประวัติ: ${err.message}` : `Error loading logs: ${err.message}`);
     } finally {
       setIsLoadingMoreLogs(false);
     }
@@ -121,12 +122,12 @@ export default function AuditLogsView() {
       if (countError) throw countError;
 
       if (!count) {
-        alert(lang === 'TH' ? `✅ ไม่มี Audit Logs ที่เก่ากว่า ${AUDIT_LOG_RETENTION_DAYS} วัน` : `✅ No audit logs older than ${AUDIT_LOG_RETENTION_DAYS} days`);
+        notify(lang === 'TH' ? `✅ ไม่มี Audit Logs ที่เก่ากว่า ${AUDIT_LOG_RETENTION_DAYS} วัน` : `✅ No audit logs older than ${AUDIT_LOG_RETENTION_DAYS} days`);
         return;
       }
 
       const cutoffLabel = new Date(cutoffIso).toLocaleString('th-TH');
-      const ok = window.confirm(lang === 'TH'
+      const ok = await confirmDialog(lang === 'TH'
         ? `⚠️ ยืนยันการลบ Audit Logs ${count.toLocaleString()} รายการ ที่บันทึกก่อน ${cutoffLabel} ออกจากคลาวด์ถาวร?\n\nการกระทำนี้ไม่สามารถย้อนกลับได้ (แนะนำให้ Export CSV เก็บไว้ก่อน)`
         : `⚠️ Permanently delete ${count.toLocaleString()} audit logs recorded before ${cutoffLabel}?\n\nThis cannot be undone (consider exporting CSV first).`);
       if (!ok) return;
@@ -146,10 +147,10 @@ export default function AuditLogsView() {
       }
 
       writeLog('LOG_PURGE', `ล้าง Audit Logs ที่เก่ากว่า ${AUDIT_LOG_RETENTION_DAYS} วัน (ก่อน ${cutoffLabel}) จำนวน ${deletedCount} รายการถาวร`, 'danger', activeAgentName);
-      alert(lang === 'TH' ? `✅ ล้าง Audit Logs เก่าสำเร็จ ${deletedCount} รายการ` : `✅ Purged ${deletedCount} old audit logs`);
+      notify(lang === 'TH' ? `✅ ล้าง Audit Logs เก่าสำเร็จ ${deletedCount} รายการ` : `✅ Purged ${deletedCount} old audit logs`);
     } catch (err) {
       console.error('Failed to purge old logs:', err);
-      alert(lang === 'TH' ? `❌ ล้าง Logs ไม่สำเร็จ: ${err.message}` : `❌ Log purge failed: ${err.message}`);
+      notify(lang === 'TH' ? `❌ ล้าง Logs ไม่สำเร็จ: ${err.message}` : `❌ Log purge failed: ${err.message}`);
     } finally {
       setIsPurgingLogs(false);
     }

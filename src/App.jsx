@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from './context/AppContext';
 import UndoToast from './components/common/UndoToast';
+import NotifyHost from './components/common/NotifyHost';
 
 // Common Shell Components
 import { 
@@ -54,11 +55,14 @@ export default function App() {
     // Mount ONLY the secure full-screen staff login portal.
     if (!activeAgentName || isLockedDueToInactivity) {
         return (
-            <LoginModal 
-                isOpen={true}
-                isFullscreen={true}
-                onClose={null}
-            />
+            <>
+                <LoginModal
+                    isOpen={true}
+                    isFullscreen={true}
+                    onClose={null}
+                />
+                <NotifyHost />
+            </>
         );
     }
 
@@ -146,6 +150,9 @@ export default function App() {
 
             {/* Undo bar (10-second window after an action) */}
             <UndoToast />
+
+            {/* Toasts + in-app confirm (replaces window.alert / window.confirm) */}
+            <NotifyHost />
         </div>
     );
 }

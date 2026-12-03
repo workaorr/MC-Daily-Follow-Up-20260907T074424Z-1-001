@@ -18,6 +18,7 @@ import {
     History, 
     Inbox 
 } from 'lucide-react';
+import { notify, confirmDialog } from '../../utils/notify';
 
 export const UploadDepositsView = () => {
     const {
@@ -89,7 +90,7 @@ export const UploadDepositsView = () => {
             } catch (parseErr) {
                 console.error('File parse error:', parseErr);
                 writeLog('SYSTEM', `อ่านไฟล์ล้มเหลว: ${parseErr.message}`, 'danger', activeAgentName);
-                alert(lang === 'TH' ? '⚠️ ไม่สามารถอ่านไฟล์ได้ กรุณาตรวจสอบว่าเป็นไฟล์ Excel หรือ CSV ที่ถูกต้อง' : '⚠️ Cannot read file. Please ensure it is a valid Excel or CSV file.');
+                notify(lang === 'TH' ? '⚠️ ไม่สามารถอ่านไฟล์ได้ กรุณาตรวจสอบว่าเป็นไฟล์ Excel หรือ CSV ที่ถูกต้อง' : '⚠️ Cannot read file. Please ensure it is a valid Excel or CSV file.');
             }
         };
         reader.readAsArrayBuffer(file);
@@ -98,7 +99,7 @@ export const UploadDepositsView = () => {
     const prepareDepositPreview = async (deposits, file) => {
         if (!Array.isArray(deposits) || deposits.length === 0) {
             writeLog('SYSTEM', 'ไม่พบข้อมูลในไฟล์ หรือรูปแบบตารางไม่ถูกต้อง', 'danger', activeAgentName);
-            alert(lang === 'TH' ? '⚠️ ไม่พบข้อมูลในไฟล์ หรือรูปแบบตารางไม่ถูกต้อง' : '⚠️ No data found in file or table format is invalid.');
+            notify(lang === 'TH' ? '⚠️ ไม่พบข้อมูลในไฟล์ หรือรูปแบบตารางไม่ถูกต้อง' : '⚠️ No data found in file or table format is invalid.');
             return;
         }
 
@@ -181,7 +182,7 @@ export const UploadDepositsView = () => {
 
         if (parsedRows.length === 0) {
             writeLog('SYSTEM', 'ไฟล์ไม่มีคอลัมน์ username หรือยอดเงินฝาก amount ที่ถูกต้อง', 'warning', activeAgentName);
-            alert(lang === 'TH' 
+            notify(lang === 'TH' 
                 ? '⚠️ ไม่พบข้อมูลยูสเซอร์และยอดฝากที่ถูกต้องในไฟล์ กรุณาตรวจสอบหัวคอลัมน์ (เช่น username, ยอดฝาก, วันที่)' 
                 : '⚠️ Valid username and deposit amount not found. Please check column headers (e.g. username, amount, date).');
             return;
@@ -270,7 +271,7 @@ export const UploadDepositsView = () => {
         writeLog('DEPOSIT_SCAN', `อ่านไฟล์ [${file.name}] สำเร็จ: รอการยืนยันนำเข้า ${rowsWithMatchStatus.length} รายการ (ตรงกับพอร์ต ${matchedList.length} คน, ยูสเซอร์ใหม่ ${unmatchedUsersList.length} คน) โดย ${activeAgentName || 'คุณอ้อ (หัวหน้า)'}`, 'info', activeAgentName);
 
         if (newDepositsToInsert.length === 0) {
-            alert(lang === 'TH'
+            notify(lang === 'TH'
                 ? `⚠️ ตรวจพบข้อมูลซ้ำทั้งหมด!\n\nทุกรายการในไฟล์นี้ (${duplicateCount} รายการ) ได้รับการบันทึกในระบบไปเรียบร้อยแล้ว`
                 : `⚠️ All records are duplicates!\n\nAll entries in this file (${duplicateCount} records) have already been recorded.`);
         }
@@ -281,7 +282,7 @@ export const UploadDepositsView = () => {
         const { newDepositsToInsert, fileName, duplicateCount } = depositPreviewData;
 
         if (!Array.isArray(newDepositsToInsert) || newDepositsToInsert.length === 0) {
-            alert(lang === 'TH' ? '⚠️ ไม่มีรายการยอดฝากใหม่ที่จะนำเข้า (ทุกรายการเคยบันทึกในระบบแล้ว)' : '⚠️ No new records to import.');
+            notify(lang === 'TH' ? '⚠️ ไม่มีรายการยอดฝากใหม่ที่จะนำเข้า (ทุกรายการเคยบันทึกในระบบแล้ว)' : '⚠️ No new records to import.');
             return;
         }
 
@@ -390,7 +391,8 @@ export const UploadDepositsView = () => {
             ? `✅ ยืนยันการนำเข้าข้อมูลธุรกรรมยอดฝากสำเร็จเรียบร้อย!\n\n• บันทึกรายการใหม่: ${newDepositsToInsert.length} รายการ\n• ข้ามรายการซ้ำ: ${duplicateCount} รายการ\n• จับคู่ลูกค้าในพอร์ตสำเร็จ: ${matchCount} คน\n• บัญชีผู้นำเข้า: ${uploaderName}\n• ไฟล์: ${fileName}`
             : `✅ Deposit import confirmed!\n\n• Inserted: ${newDepositsToInsert.length} records\n• Skipped duplicates: ${duplicateCount}\n• Matched: ${matchCount} leads\n• Uploaded By: ${uploaderName}\n• File: ${fileName}`;
 
-        alert(summaryMsg);
+        // Import summary stays until closed so it can be read in full
+        notify(summaryMsg, { duration: 0 });
         setDepositPreviewData(null);
         setIsImportingDeposits(false);
     };
@@ -447,7 +449,7 @@ export const UploadDepositsView = () => {
         const cleanUser = String(username || '').trim();
         if (!cleanUser) return;
 
-        if (!window.confirm(lang === 'TH' 
+        if (!await confirmDialog(lang === 'TH' 
             ? `ต้องการเพิ่มยูสเซอร์ [${cleanUser}] เป็นลูกค้าใหม่ในพอร์ตของคุณ [${createdByAgent}] ทันทีหรือไม่?` 
             : `Add [${cleanUser}] as a new customer in your portfolio [${createdByAgent}]?`)) {
             return;
@@ -480,14 +482,14 @@ export const UploadDepositsView = () => {
             pushCustomerToCloud(supabaseClient, newCust).catch(e => console.error(e));
         }
         writeLog('CUSTOMER_ADD', `เพิ่มลูกค้ายูสเซอร์ใหม่ [${cleanUser}] เข้าพอร์ตของ ${createdByAgent}`, 'success', createdByAgent);
-        alert(lang === 'TH' ? `✅ เพิ่มลูกค้า [${cleanUser}] เข้าพอร์ตของคุณ [${createdByAgent}] เรียบร้อยแล้ว!` : `Customer [${cleanUser}] added!`);
+        notify(lang === 'TH' ? `✅ เพิ่มลูกค้า [${cleanUser}] เข้าพอร์ตของคุณ [${createdByAgent}] เรียบร้อยแล้ว!` : `Customer [${cleanUser}] added!`);
     };
 
     const quickAddUnmatchedUsersToPortfolio = async (unmatchedList) => {
         if (!Array.isArray(unmatchedList) || unmatchedList.length === 0) return;
         const createdByAgent = activeAgentName || 'คุณอ้อ (หัวหน้า)';
 
-        if (!window.confirm(lang === 'TH' 
+        if (!await confirmDialog(lang === 'TH' 
             ? `ยืนยันการเพิ่มยูสเซอร์ใหม่ทั้งหมด ${unmatchedList.length} คน เข้าพอร์ตลูกค้าของคุณ [${createdByAgent}] ทันที?` 
             : `Confirm adding all ${unmatchedList.length} new users into portfolio [${createdByAgent}]?`)) {
             return;
@@ -539,7 +541,7 @@ export const UploadDepositsView = () => {
         });
 
         writeLog('CUSTOMER_ADD', `เพิ่มลูกค้ายูสเซอร์ใหม่จากไฟล์ยอดฝาก ${newCusts.length} คน เข้าพอร์ตของ ${createdByAgent}`, 'success', createdByAgent);
-        alert(lang === 'TH' ? `✅ เพิ่มลูกค้าใหม่ ${newCusts.length} คน เข้าพอร์ตของคุณ [${createdByAgent}] เรียบร้อยแล้ว!` : `Added ${newCusts.length} new customers to portfolio!`);
+        notify(lang === 'TH' ? `✅ เพิ่มลูกค้าใหม่ ${newCusts.length} คน เข้าพอร์ตของคุณ [${createdByAgent}] เรียบร้อยแล้ว!` : `Added ${newCusts.length} new customers to portfolio!`);
     };
 
     return (

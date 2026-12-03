@@ -11,6 +11,7 @@ import {
     Database, 
     HelpCircle 
 } from 'lucide-react';
+import { confirmDialog } from '../../utils/notify';
 
 export const Navbar = ({ onOpenLogin, onOpenTour, onOpenDbSettings }) => {
     const { 
@@ -27,8 +28,8 @@ export const Navbar = ({ onOpenLogin, onOpenTour, onOpenDbSettings }) => {
 
     const canBackOffice = activeAgent?.permissions?.canBackOffice || isSupervisor;
 
-    const handleLogout = () => {
-        if (window.confirm(lang === 'TH' ? `🚪 ยืนยันการออกจากระบบของบัญชี [${activeAgentName}]?` : `🚪 Confirm logout from account [${activeAgentName}]?`)) {
+    const handleLogout = async () => {
+        if (await confirmDialog(lang === 'TH' ? `🚪 ยืนยันการออกจากระบบของบัญชี [${activeAgentName}]?` : `🚪 Confirm logout from account [${activeAgentName}]?`)) {
             localStorage.setItem('mc_logged_out', 'true');
             localStorage.removeItem('mc_active_agent_name');
             setActiveAgentName('');
