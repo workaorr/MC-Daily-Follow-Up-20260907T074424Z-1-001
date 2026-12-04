@@ -32,6 +32,9 @@ import {
   X
 } from 'lucide-react';
 import { notify, confirmDialog } from '../../utils/notify';
+import { recordImportBatch, customerFingerprint } from '../../utils/importHistory';
+import { customerLabel } from '../../utils/undoManager';
+import ImportHistoryPanel from '../../components/common/ImportHistoryPanel';
 
 export default function NewCustomerView() {
   const {
@@ -333,6 +336,9 @@ export default function NewCustomerView() {
           }
 
           // 2. Phone check
+          // Declared here (not inside the else-branch) because it is also read below
+          // when building systemDuplicates; block-scoping it threw a ReferenceError for every row.
+          let sysDupPhone = null;
           if (!cleanPhone) {
             issues.push({ type: 'MISSING_PHONE', label: lang === 'TH' ? 'ไม่มีเบอร์โทร' : 'Missing Phone', severity: 'error' });
             status = 'ERROR';
@@ -350,7 +356,7 @@ export default function NewCustomerView() {
 
             // Duplicate in system (phone: match exact or last 9 digits)
             const targetPhoneKey = cleanPhone.length >= 9 ? cleanPhone.slice(-9) : cleanPhone;
-            const sysDupPhone = nonDeletedCustomers.find(c => {
+            sysDupPhone = nonDeletedCustomers.find(c => {
               const p = (c.phone || '').replace(/\D/g, '');
               if (p.length < 8) return false;
               const pKey = p.length >= 9 ? p.slice(-9) : p;
@@ -602,6 +608,20 @@ export default function NewCustomerView() {
         ? `กระจายเฉลี่ย (Round-Robin) ให้ ${effectiveRoundRobinAgents.length} คน (${effectiveRoundRobinAgents.join(', ')})`
         : `มอบหมายให้พนักงานคนเดียว [${bulkTargetAgent || activeAgentName}]`;
       writeLog('IMPORT', `📥 นำเข้ารายชื่อลูกค้าใหม่จากไฟล์ "${bulkFileName}" สำเร็จ: ${newCustomers.length} คน (${assignDesc}) โดย ${activeAgentName || 'คุณอ้อ (หัวหน้า)'}`, 'success');
+
+      // Remember this file so the whole import can be undone today
+      recordImportBatch({
+        kind: 'customers',
+        fileName: bulkFileName,
+        createdBy: activeAgentName || 'คุณอ้อ (หัวหน้า)',
+        count: newCustomers.length,
+        createdCustomers: newCustomers.map(c => ({
+          id: c.id,
+          username: c.username,
+          label: customerLabel(c),
+          fingerprint: customerFingerprint(c)
+        }))
+      });
 
       // 4. Success summary banner
       setBulkImportSuccess({
@@ -931,6 +951,13 @@ export default function NewCustomerView() {
           >
             <X size={14} />
           </button>
+        </div>
+      )}
+
+      {/* Today's imported customer files, each can be undone as a whole */}
+      {hasSupervisorAccess && activeTab === 'bulk' && (
+        <div style={{ maxWidth: bulkPreviewRows ? '1280px' : '860px', margin: '0 auto 16px auto', width: '100%' }}>
+          <ImportHistoryPanel kind="customers" onUndone={() => setBulkImportSuccess(null)} />
         </div>
       )}
 

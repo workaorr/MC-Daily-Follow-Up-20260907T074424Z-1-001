@@ -19,6 +19,9 @@ import {
     Inbox 
 } from 'lucide-react';
 import { notify, confirmDialog } from '../../utils/notify';
+import { recordImportBatch, depositFields } from '../../utils/importHistory';
+import { customerLabel } from '../../utils/undoManager';
+import ImportHistoryPanel from '../../components/common/ImportHistoryPanel';
 
 export const UploadDepositsView = () => {
     const {
@@ -290,6 +293,10 @@ export const UploadDepositsView = () => {
         const uploaderName = activeAgentName || 'คุณอ้อ (หัวหน้า)';
         writeLog('SYSTEM', `เริ่มบันทึกข้อมูลธุรกรรมยอดฝาก ${newDepositsToInsert.length} รายการ โดยบัญชี [${uploaderName}]...`, 'info', uploaderName);
 
+        // Rows actually written to mc_deposits (with their ids) so the whole file can be undone later
+        const insertedDepositRows = [];
+        const ROW_COLS = 'id, username, amount, deposit_date';
+
         if (supabaseClient) {
             try {
                 const CHUNK_SIZE = 100;
@@ -302,17 +309,19 @@ export const UploadDepositsView = () => {
                         uploaded_by: uploaderName
                     }));
 
-                    let { error: insertErr } = await supabaseClient.from('mc_deposits').insert(payloadWithUploader);
+                    let { data: insertedData, error: insertErr } = await supabaseClient.from('mc_deposits').insert(payloadWithUploader).select(ROW_COLS);
                     if (insertErr && (insertErr.code === '42703' || (insertErr.message && insertErr.message.includes('uploaded_by')))) {
                         const payloadClean = chunk.map(d => ({
                             username: d.username,
                             amount: d.amount,
                             deposit_date: d.deposit_date
                         }));
-                        const res = await supabaseClient.from('mc_deposits').insert(payloadClean);
+                        const res = await supabaseClient.from('mc_deposits').insert(payloadClean).select(ROW_COLS);
                         insertErr = res.error;
+                        insertedData = res.data;
                     }
                     if (insertErr) throw insertErr;
+                    if (Array.isArray(insertedData)) insertedDepositRows.push(...insertedData);
                 }
                 writeLog('SUPABASE', `บันทึกรายการฝากใหม่เข้า mc_deposits เรียบร้อย (${newDepositsToInsert.length} รายการ)`, 'success', uploaderName);
             } catch (sbErr) {
@@ -334,6 +343,8 @@ export const UploadDepositsView = () => {
 
         // Match with portfolio customers and update
         let matchCount = 0;
+        const customerChanges = [];
+        const nowIso = new Date().toISOString();
         if (customers && customers.length > 0) {
             const depositBatchMap = new Map();
             newDepositsToInsert.forEach(d => {
@@ -356,12 +367,22 @@ export const UploadDepositsView = () => {
                         ? cust.returnedDepositAmount
                         : depositAmount;
 
-                    return {
+                    const next = {
                         ...cust,
                         hasDeposited: true,
                         returnedDepositAmount: firstDepAmount,
-                        totalDeposit: newTotal
+                        totalDeposit: newTotal,
+                        updatedBy: uploaderName,
+                        updatedAt: nowIso
                     };
+                    customerChanges.push({
+                        id: cust.id,
+                        username: cust.username,
+                        label: customerLabel(cust),
+                        before: depositFields(cust),
+                        after: depositFields(next)
+                    });
+                    return next;
                 }
                 return cust;
             });
@@ -383,6 +404,20 @@ export const UploadDepositsView = () => {
         if (supabaseClient) {
             fetchRecentDeposits();
         }
+
+        // Remember this file so it can be undone today. Without a cloud insert (offline),
+        // keep the parsed rows (no id) so the uploader map and totals can still be reverted.
+        recordImportBatch({
+            kind: 'deposit',
+            fileName,
+            createdBy: uploaderName,
+            count: newDepositsToInsert.length,
+            totalAmount: newDepositsToInsert.reduce((s, d) => s + (Number(d.amount) || 0), 0),
+            depositRows: insertedDepositRows.length > 0
+                ? insertedDepositRows
+                : newDepositsToInsert.map(d => ({ id: null, username: d.username, amount: d.amount, deposit_date: d.deposit_date })),
+            customerChanges
+        });
 
         setUploadedDepositFileName(fileName);
         writeLog('DEPOSIT_UPLOAD', `นำเข้าไฟล์ยอดฝาก [${fileName}] (${newDepositsToInsert.length} รายการ) สำเร็จ โดย ${uploaderName}`, 'success', uploaderName);
@@ -871,6 +906,19 @@ export const UploadDepositsView = () => {
                     </div>
                 </div>
             )}
+
+            {/* Today's imported files, each can be undone as a whole */}
+            <ImportHistoryPanel
+                kind="deposit"
+                onUndone={() => {
+                    try {
+                        const saved = localStorage.getItem('mc_deposit_uploaders');
+                        setDepositUploaderMap(saved ? JSON.parse(saved) : {});
+                    } catch (e) {}
+                    setUploadedDepositFileName('');
+                    fetchRecentDeposits();
+                }}
+            />
 
             {/* Section 2: Recent Deposit Transactions History Table */}
             <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: '16px', marginTop: '4px' }}>
