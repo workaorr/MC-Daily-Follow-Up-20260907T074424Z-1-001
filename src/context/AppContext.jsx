@@ -192,11 +192,38 @@ export const AppProvider = ({ children }) => {
             return RECYCLE_RETENTION_OPTIONS[0];
         }
     });
-    const setRecycleRetentionDays = (days) => {
+    // Team-wide value lives in mc_settings (key 'recycle_retention_days').
+    // localStorage only caches the last value seen so the page can render offline.
+    // retentionMeta.source: 'cloud' = read from the shared table, 'local' = cache only.
+    const [retentionMeta, setRetentionMeta] = useState({ source: 'local', updatedBy: null, updatedAt: null });
+    const applyRetentionDays = (days, meta) => {
         const n = Number(days);
-        if (!RECYCLE_RETENTION_OPTIONS.includes(n)) return;
+        if (!RECYCLE_RETENTION_OPTIONS.includes(n)) return false;
         setRecycleRetentionDaysState(n);
         try { localStorage.setItem('mc_recycle_retention_days', String(n)); } catch (e) {}
+        if (meta) setRetentionMeta(meta);
+        return true;
+    };
+    const applyRetentionRow = (row) => {
+        if (!row || row.key !== 'recycle_retention_days') return;
+        applyRetentionDays(row.value, { source: 'cloud', updatedBy: row.updated_by || null, updatedAt: row.updated_at || null });
+    };
+    /** Supervisor-only: saves the team-wide value to the cloud. Returns { ok, error }. */
+    const setRecycleRetentionDays = async (days) => {
+        const n = Number(days);
+        if (!RECYCLE_RETENTION_OPTIONS.includes(n)) return { ok: false, error: 'invalid value' };
+        if (!isSupervisor) return { ok: false, error: 'Supervisor only' };
+        if (!supabaseClient) return { ok: false, error: 'ยังไม่ได้เชื่อมต่อฐานข้อมูลคลาวด์' };
+        const nowIso = new Date().toISOString();
+        const { data, error } = await supabaseClient
+            .from('mc_settings')
+            .update({ value: n, updated_by: activeAgentName || 'Supervisor', updated_at: nowIso })
+            .eq('key', 'recycle_retention_days')
+            .select('key, value, updated_by, updated_at');
+        if (error) return { ok: false, error: error.message };
+        if (!data || data.length === 0) return { ok: false, error: 'ไม่พบค่าตั้งต้นในตาราง mc_settings (ต้องรัน team_retention_setting.sql ก่อน)' };
+        applyRetentionRow(data[0]);
+        return { ok: true };
     };
 
     // --- MONTHLY DEPOSIT TARGETS ---
@@ -588,6 +615,21 @@ export const AppProvider = ({ children }) => {
                 writeLog('SUPABASE', `ดาวน์โหลดรายชื่อเจ้าหน้าที่ MC สำเร็จ: ${dbAgents.length} คน`, 'success');
             }
 
+            // 2b. Team-wide settings (recycle bin retention). Missing table = keep local cache.
+            try {
+                const { data: settingRows, error: settingsError } = await client
+                    .from('mc_settings')
+                    .select('key, value, updated_by, updated_at')
+                    .eq('key', 'recycle_retention_days');
+                if (!settingsError && settingRows && settingRows.length > 0) {
+                    applyRetentionRow(settingRows[0]);
+                } else if (settingsError) {
+                    console.warn('mc_settings not available:', settingsError.message);
+                }
+            } catch (e) {
+                console.warn('mc_settings fetch error:', e);
+            }
+
             // 3. Fetch Audit Logs
             const { data: dbLogs, error: logsError, count } = await client
                 .from('mc_logs')
@@ -766,6 +808,16 @@ export const AppProvider = ({ children }) => {
                 console.warn('Realtime mc_agents subscription error:', e);
             }
 
+            try {
+                client.channel('realtime:mc_settings')
+                    .on('postgres_changes', { event: '*', schema: 'public', table: 'mc_settings' }, (payload) => {
+                        if (payload && payload.new) applyRetentionRow(payload.new);
+                    })
+                    .subscribe();
+            } catch (e) {
+                console.warn('Realtime mc_settings subscription error:', e);
+            }
+
         } catch (e) {
             writeLog('SUPABASE', `ดาวน์โหลดฐานข้อมูลคลาวด์ล้มเหลว: ${e.message}`, 'danger');
         }
@@ -909,6 +961,7 @@ export const AppProvider = ({ children }) => {
         canPermanentDelete,
         recycleRetentionDays,
         setRecycleRetentionDays,
+        retentionMeta,
         teamMonthlyTargets,
         setTeamMonthlyTargets,
         saveMonthlyTargets,

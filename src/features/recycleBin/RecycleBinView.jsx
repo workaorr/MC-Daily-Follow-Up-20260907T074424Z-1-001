@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { pushAgentToCloud, pushCustomerToCloud } from '../../services/supabase';
-import { calculateRetentionDaysRemaining, isRetentionExpired, RECYCLE_RETENTION_OPTIONS } from '../../utils/retentionCalculator';
+import { calculateRetentionDaysRemaining, calculatePurgeDeadline, isRetentionExpired, RECYCLE_RETENTION_OPTIONS } from '../../utils/retentionCalculator';
 import { 
   ShieldAlert, 
   Trash2, 
@@ -33,7 +33,8 @@ export default function RecycleBinView() {
     writeLog,
     canPermanentDelete,
     recycleRetentionDays,
-    setRecycleRetentionDays
+    setRecycleRetentionDays,
+    retentionMeta
   } = useApp();
 
   const [recycleBinTab, setRecycleBinTab] = useState('agents'); // 'agents' or 'customers'
@@ -62,11 +63,97 @@ export default function RecycleBinView() {
     notify(lang === 'TH' ? '⛔ ลบถาวรได้เฉพาะ Supervisor ที่มีสิทธิ์ลบถาวรเท่านั้น' : '⛔ Permanent delete is Supervisor-only');
   };
 
-  const handleChangeRetention = (days) => {
+  const [isSavingRetention, setIsSavingRetention] = useState(false);
+  const isRetentionShared = retentionMeta?.source === 'cloud';
+
+  const handleChangeRetention = async (days) => {
     const n = Number(days);
-    if (n === recycleRetentionDays) return;
-    setRecycleRetentionDays(n);
-    writeLog('RETENTION_POLICY', `เปลี่ยนระยะเวลาเก็บรักษาถังขยะจาก ${recycleRetentionDays} เป็น ${n} วัน`, 'warning', activeAgentName);
+    const prev = recycleRetentionDays;
+    if (n === prev || isSavingRetention) return;
+    if (!isSupervisor) {
+      notify(lang === 'TH' ? '⛔ เปลี่ยนระยะเวลาเก็บถังขยะได้เฉพาะ Supervisor' : '⛔ Only a Supervisor can change the retention period');
+      return;
+    }
+
+    // Shortening the window can make items expire at the next nightly purge
+    // Count only items that are fine today but expire under the new value
+    const newlyExpired = (at) => at && isRetentionExpired(at, n) && !isRetentionExpired(at, prev);
+    const willExpireCust = deletedCustomers.filter(c => newlyExpired(c.deletedAt)).length;
+    const willExpireAgents = archivedAgents.filter(a => newlyExpired(a.archivedAt)).length;
+    const lines = lang === 'TH'
+      ? [
+          `เปลี่ยนจากเก็บ ${prev} วัน เป็น ${n} วัน`,
+          'ค่านี้ใช้กับทุกเครื่องในทีม และระบบล้างอัตโนมัติ (ทุกคืน 03:00) จะใช้ค่านี้',
+          ...(willExpireCust + willExpireAgents > 0
+            ? ['', `⚠️ มี ${willExpireCust + willExpireAgents} รายการ (ลูกค้า ${willExpireCust} / พนักงาน ${willExpireAgents}) ที่จะเกินกำหนดทันที และจะถูกลบถาวรในรอบล้างคืนนี้`]
+            : [])
+        ]
+      : [
+          `Change from ${prev} to ${n} days`,
+          'This applies to every device in the team and to the nightly auto-purge (03:00).',
+          ...(willExpireCust + willExpireAgents > 0
+            ? ['', `⚠️ ${willExpireCust + willExpireAgents} items become expired immediately and will be permanently purged tonight.`]
+            : [])
+        ];
+    const ok = await confirmDialog(lines.join('\n'), {
+      title: lang === 'TH' ? 'เปลี่ยนระยะเก็บถังขยะของทั้งทีม' : 'Change team retention period',
+      confirmText: lang === 'TH' ? `ใช้ ${n} วันทั้งทีม` : `Use ${n} days`,
+      danger: willExpireCust + willExpireAgents > 0
+    });
+    if (!ok) return;
+
+    setIsSavingRetention(true);
+    const res = await setRecycleRetentionDays(n);
+    setIsSavingRetention(false);
+    if (!res.ok) {
+      notify.error(lang === 'TH' ? `บันทึกค่ากลางไม่สำเร็จ ค่ายังเป็น ${prev} วัน: ${res.error}` : `Save failed, still ${prev} days: ${res.error}`);
+      return;
+    }
+    writeLog(
+      'RETENTION_POLICY',
+      `เปลี่ยนระยะเก็บถังขยะของทั้งทีมจาก ${prev} เป็น ${n} วัน` +
+        (willExpireCust + willExpireAgents > 0 ? ` (มี ${willExpireCust + willExpireAgents} รายการเกินกำหนดทันที)` : ''),
+      'warning',
+      activeAgentName
+    );
+    notify.success(lang === 'TH' ? `บันทึกแล้ว: ทั้งทีมเก็บถังขยะ ${n} วัน` : `Saved: team keeps the bin for ${n} days`);
+  };
+
+  /** Label + colour for the per-item countdown. */
+  const describeRemaining = (deletedAt) => {
+    if (!deletedAt) return { text: lang === 'TH' ? 'ไม่มีวันที่ลบ (ไม่ถูกล้างอัตโนมัติ)' : 'No delete date (never auto-purged)', tone: 'muted' };
+    const left = calculateRetentionDaysRemaining(deletedAt, recycleRetentionDays);
+    const deadline = calculatePurgeDeadline(deletedAt, recycleRetentionDays);
+    const dateStr = deadline ? deadline.toLocaleDateString(lang === 'TH' ? 'th-TH' : 'en-GB', { day: 'numeric', month: 'short' }) : '';
+    if (left <= 0) {
+      return {
+        text: lang === 'TH' ? '⌛ เกินกำหนด · ถูกล้างรอบถัดไป' : '⌛ Expired · purged next run',
+        tone: 'danger',
+        sub: lang === 'TH' ? `ครบกำหนดเมื่อ ${dateStr}` : `due ${dateStr}`
+      };
+    }
+    return {
+      text: lang === 'TH' ? `⏳ เหลือ ${left} วัน` : `⏳ ${left}d left`,
+      tone: left <= 5 ? 'danger' : 'warn',
+      sub: lang === 'TH' ? `ลบถาวร ${dateStr}` : `purge ${dateStr}`
+    };
+  };
+
+  const RemainingBadge = ({ deletedAt }) => {
+    const r = describeRemaining(deletedAt);
+    const palette = {
+      danger: { bg: 'rgba(239, 68, 68, 0.15)', fg: '#ef4444' },
+      warn: { bg: 'rgba(245, 158, 11, 0.15)', fg: theme === 'light' ? '#b45309' : '#fbbf24' },
+      muted: { bg: 'rgba(148, 163, 184, 0.15)', fg: 'var(--text-muted)' }
+    }[r.tone];
+    return (
+      <div>
+        <span style={{ padding: '3px 8px', borderRadius: '6px', fontSize: '11px', background: palette.bg, color: palette.fg, fontWeight: 700, whiteSpace: 'nowrap' }}>
+          {r.text}
+        </span>
+        {r.sub && <span style={{ display: 'block', fontSize: '10.5px', color: 'var(--text-muted)', marginTop: '3px' }}>{r.sub}</span>}
+      </div>
+    );
   };
 
   // Purge items whose retention window has expired
@@ -401,16 +488,28 @@ export default function RecycleBinView() {
           </strong>
           <select
             className="select-input"
+            data-testid="retention-select"
             value={recycleRetentionDays}
-            disabled={!canPermanentDelete}
+            disabled={!isSupervisor || isSavingRetention}
             onChange={(e) => handleChangeRetention(e.target.value)}
-            style={{ padding: '4px 10px', fontSize: '12px', fontWeight: 700, cursor: canPermanentDelete ? 'pointer' : 'not-allowed' }}
-            title={canPermanentDelete ? '' : (lang === 'TH' ? 'ต้องมีสิทธิ์ลบถาวรจึงจะเปลี่ยนได้' : 'Requires permanent delete permission')}
+            style={{ padding: '4px 10px', fontSize: '12px', fontWeight: 700, cursor: isSupervisor ? 'pointer' : 'not-allowed' }}
+            title={isSupervisor ? '' : (lang === 'TH' ? 'เปลี่ยนได้เฉพาะ Supervisor' : 'Supervisor only')}
           >
             {RECYCLE_RETENTION_OPTIONS.map(d => (
               <option key={d} value={d}>{lang === 'TH' ? `เก็บไว้ ${d} วัน` : `Keep ${d} days`}</option>
             ))}
           </select>
+          <span data-testid="retention-source" style={{ fontSize: '11.5px', color: isRetentionShared ? 'var(--text-muted)' : '#ef4444' }}>
+            {isSavingRetention
+              ? (lang === 'TH' ? '⏳ กำลังบันทึก...' : 'Saving...')
+              : isRetentionShared
+                ? (lang === 'TH'
+                    ? `🌐 ค่ากลางของทีม${retentionMeta.updatedBy ? ` · ตั้งโดย ${retentionMeta.updatedBy}` : ''}${retentionMeta.updatedAt ? ` ${new Date(retentionMeta.updatedAt).toLocaleString('th-TH', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}${isSupervisor ? '' : ' · 🔒 แก้ได้เฉพาะ Supervisor'}`
+                    : `🌐 Team setting${retentionMeta.updatedBy ? ` · set by ${retentionMeta.updatedBy}` : ''}${isSupervisor ? '' : ' · 🔒 Supervisor only'}`)
+                : (lang === 'TH'
+                    ? '⚠️ ยังอ่านค่ากลางจากฐานข้อมูลไม่ได้ — แสดงค่าที่จำไว้ในเครื่องนี้'
+                    : '⚠️ Team setting unavailable — showing this device\'s cached value')}
+          </span>
           <span style={{
             padding: '3px 10px',
             borderRadius: '20px',
@@ -482,7 +581,6 @@ export default function RecycleBinView() {
                 </thead>
                 <tbody>
                   {archivedAgents.map(a => {
-                    const remainingDays = calculateRetentionDaysRemaining(a.archivedAt, recycleRetentionDays);
                     return (
                       <tr key={a.id}>
                         <td>
@@ -499,18 +597,7 @@ export default function RecycleBinView() {
                         <td style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
                           {a.archivedAt ? new Date(a.archivedAt).toLocaleString('th-TH') : '-'}
                         </td>
-                        <td>
-                          <span style={{
-                            padding: '3px 8px',
-                            borderRadius: '6px',
-                            fontSize: '11px',
-                            background: remainingDays <= 5 ? 'rgba(239, 68, 68, 0.15)' : 'rgba(245, 158, 11, 0.15)',
-                            color: remainingDays <= 5 ? '#ef4444' : '#fbbf24',
-                            fontWeight: 700
-                          }}>
-                            ⏳ {lang === 'TH' ? `เหลือ ${remainingDays} วัน` : `${remainingDays}d left`}
-                          </span>
-                        </td>
+                        <td><RemainingBadge deletedAt={a.archivedAt} /></td>
                         <td style={{ fontSize: '12px' }}>
                           <span style={{ color: '#f59e0b', fontWeight: 600 }}>{a.archivedBy || 'Supervisor'}</span>
                         </td>
@@ -609,7 +696,6 @@ export default function RecycleBinView() {
                 </thead>
                 <tbody>
                   {deletedCustomers.map(dc => {
-                    const remainingDays = calculateRetentionDaysRemaining(dc.deletedAt, recycleRetentionDays);
                     return (
                       <tr key={dc.id || dc.deletedAt}>
                         <td>
@@ -621,18 +707,7 @@ export default function RecycleBinView() {
                         <td style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
                           {dc.deletedAt ? new Date(dc.deletedAt).toLocaleString('th-TH') : '-'}
                         </td>
-                        <td>
-                          <span style={{
-                            padding: '3px 8px',
-                            borderRadius: '6px',
-                            fontSize: '11px',
-                            background: remainingDays <= 5 ? 'rgba(239, 68, 68, 0.15)' : 'rgba(245, 158, 11, 0.15)',
-                            color: remainingDays <= 5 ? '#ef4444' : '#fbbf24',
-                            fontWeight: 700
-                          }}>
-                            ⏳ {lang === 'TH' ? `เหลือ ${remainingDays} วัน` : `${remainingDays}d left`}
-                          </span>
-                        </td>
+                        <td><RemainingBadge deletedAt={dc.deletedAt} /></td>
                         <td style={{ fontSize: '12px' }}>
                           <span style={{ color: '#f59e0b', fontWeight: 600 }}>{dc.deletedBy || 'Supervisor'}</span>
                         </td>

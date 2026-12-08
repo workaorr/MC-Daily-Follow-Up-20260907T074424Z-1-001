@@ -115,7 +115,8 @@ revoke all on function public.purge_old_audit_logs(int)      from public, anon, 
 
 -- ---------------------------------------------------------------------
 -- A3. Schedule daily at 03:00 Asia/Bangkok (= 20:00 UTC)
---     Change 30 -> 60 below if the team uses the 60-day policy.
+--     The recycle-bin job is replaced by team_retention_setting.sql,
+--     which reads the team-wide value (30/60) from public.mc_settings.
 -- ---------------------------------------------------------------------
 select cron.unschedule(jobid) from cron.job
 where jobname in ('mc_purge_recycle_bin', 'mc_purge_audit_logs');
