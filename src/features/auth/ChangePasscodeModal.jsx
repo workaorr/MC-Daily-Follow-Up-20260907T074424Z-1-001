@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { hashPasscode } from '../../utils/auth';
+import { changeOwnPassword, authReasonText, MIN_PASSWORD_LENGTH } from '../../services/staffAuth';
 import { Key, AlertCircle, Check } from 'lucide-react';
 import { notify } from '../../utils/notify';
 
@@ -9,64 +9,60 @@ export const ChangePasscodeModal = () => {
         showChangePasscodeModal,
         setShowChangePasscodeModal,
         activeAgentName,
-        agents,
-        setAgents,
         theme,
         lang,
         supabaseClient,
         writeLog
     } = useApp();
 
-    if (!showChangePasscodeModal) return null;
-
+    const [currentPassword, setCurrentPassword] = useState('');
     const [newPasscode, setNewPasscode] = useState('');
     const [confirmPasscode, setConfirmPasscode] = useState('');
     const [errorMsg, setErrorMsg] = useState('');
     const [isSubmitting, setIsSubmitting] = useState(false);
 
-    const handleSubmit = async () => {
-        const cleanNew = newPasscode.trim();
-        const cleanConfirm = confirmPasscode.trim();
+    if (!showChangePasscodeModal) return null;
 
-        if (!cleanNew || cleanNew.length < 4) {
-            setErrorMsg(lang === 'TH' ? '⚠️ รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 4 ตัวอักษร' : '⚠️ Passcode must be at least 4 characters');
+    const handleSubmit = async () => {
+        const cleanNew = newPasscode;
+        const cleanConfirm = confirmPasscode;
+
+        if (!currentPassword) {
+            setErrorMsg(lang === 'TH' ? '⚠️ กรุณากรอกรหัสผ่านปัจจุบัน' : '⚠️ Enter your current password');
             return;
         }
-        if (cleanNew === '1234') {
-            setErrorMsg(lang === 'TH' ? '⚠️ กรุณาตั้งรหัสผ่านอื่นที่ไม่ใช่รหัสเริ่มต้น 1234 เพื่อความปลอดภัย' : '⚠️ Cannot use default 1234. Please choose a secure passcode');
+        if (cleanNew.length < MIN_PASSWORD_LENGTH) {
+            setErrorMsg(`⚠️ ${authReasonText({ reason: 'short_password' }, lang)}`);
+            return;
+        }
+        if (/^\d+$/.test(cleanNew)) {
+            setErrorMsg(lang === 'TH' ? '⚠️ รหัสผ่านใหม่ต้องมีตัวอักษรด้วย ไม่ใช่ตัวเลขล้วน' : '⚠️ Use letters too, not only digits');
             return;
         }
         if (cleanNew !== cleanConfirm) {
-            setErrorMsg(lang === 'TH' ? '⚠️ รหัสผ่านและการยืนยันรหัสผ่านไม่ตรงกัน' : '⚠️ Passcodes do not match');
+            setErrorMsg(lang === 'TH' ? '⚠️ รหัสผ่านและการยืนยันรหัสผ่านไม่ตรงกัน' : '⚠️ Passwords do not match');
             return;
         }
 
         setIsSubmitting(true);
         try {
-            const hashed = await hashPasscode(cleanNew);
-            const updatedAgents = agents.map(a => a.name === activeAgentName ? { ...a, passcode: hashed } : a);
-            setAgents(updatedAgents);
-            try { localStorage.setItem('mc_agents', JSON.stringify(updatedAgents)); } catch (e) {}
-
-            if (supabaseClient) {
-                const currentAgent = agents.find(a => a.name === activeAgentName);
-                let query = supabaseClient.from('mc_agents').update({ passcode: hashed });
-                if (currentAgent && currentAgent.id && typeof currentAgent.id === 'number' && currentAgent.id < 1000000000) {
-                    query = query.eq('id', currentAgent.id);
-                } else {
-                    query = query.eq('name', activeAgentName);
-                }
-                await query;
+            const res = await changeOwnPassword(supabaseClient, currentPassword, cleanNew);
+            if (!res.ok) {
+                setErrorMsg(res.reason === 'wrong_password'
+                    ? (lang === 'TH' ? '⚠️ รหัสผ่านปัจจุบันไม่ถูกต้อง' : '⚠️ Current password is incorrect')
+                    : `⚠️ ${authReasonText(res, lang)}`);
+                return;
             }
 
             writeLog('SECURITY', `[ความปลอดภัย] บัญชี [${activeAgentName}] เปลี่ยนรหัสผ่านส่วนตัวใหม่เรียบร้อยแล้ว`, 'success', activeAgentName);
             setShowChangePasscodeModal(false);
+            setCurrentPassword('');
             setNewPasscode('');
             setConfirmPasscode('');
             setErrorMsg('');
-            notify(lang === 'TH' 
-                ? `✅ เปลี่ยนรหัสผ่านสำหรับ [${activeAgentName}] สำเร็จแล้ว!\nรหัสผ่านใหม่ถูกเข้ารหัสด้วย SHA-256 + Salt ปลอดภัยสูงสุดเรียบร้อย` 
-                : `✅ Passcode updated successfully for [${activeAgentName}]!`);
+            notify(lang === 'TH'
+                ? `✅ เปลี่ยนรหัสผ่านสำหรับ [${activeAgentName}] สำเร็จแล้ว`
+                : `✅ Password updated for [${activeAgentName}]`);
         } catch (err) {
             setErrorMsg(lang === 'TH' ? `❌ ไม่สามารถเปลี่ยนรหัสผ่านได้: ${err.message}` : `❌ Failed to update passcode: ${err.message}`);
         } finally {
@@ -94,8 +90,8 @@ export const ChangePasscodeModal = () => {
 
                 <p style={{ fontSize: '12px', color: 'var(--text-muted)', lineHeight: 1.5, marginTop: '10px' }}>
                     {lang === 'TH' 
-                        ? `ตั้งรหัสผ่านใหม่สำหรับบัญชี [${activeAgentName}] เพื่อความปลอดภัย (รหัสผ่านจะถูกเข้ารหัส SHA-256 + Salt ปลอดภัยสูงสุด)` 
-                        : `Set a new secure passcode for account [${activeAgentName}]. (Encrypted with SHA-256 + Salt)`}
+                        ? `ตั้งรหัสผ่านใหม่สำหรับบัญชี [${activeAgentName}] (ใช้ระบบล็อกอินของ Supabase)`
+                        : `Set a new password for account [${activeAgentName}].`}
                 </p>
 
                 {errorMsg && (
@@ -118,7 +114,22 @@ export const ChangePasscodeModal = () => {
 
                 <div className="modal-field" style={{ marginTop: '14px' }}>
                     <label style={{ fontWeight: 600, fontSize: '13px', color: theme === 'light' ? '#334155' : '#cbd5e1' }}>
-                        {lang === 'TH' ? 'รหัสผ่านใหม่ (อย่างน้อย 4 ตัวอักษร):' : 'New Passcode (min 4 chars):'}
+                        {lang === 'TH' ? 'รหัสผ่านปัจจุบัน:' : 'Current password:'}
+                    </label>
+                    <input
+                        type="password"
+                        className="text-input"
+                        autoComplete="current-password"
+                        style={{ width: '100%', padding: '10px 14px', fontSize: '14px', borderRadius: '10px', marginTop: '6px', boxSizing: 'border-box' }}
+                        value={currentPassword}
+                        onChange={(e) => { setCurrentPassword(e.target.value); setErrorMsg(''); }}
+                        autoFocus
+                    />
+                </div>
+
+                <div className="modal-field" style={{ marginTop: '12px' }}>
+                    <label style={{ fontWeight: 600, fontSize: '13px', color: theme === 'light' ? '#334155' : '#cbd5e1' }}>
+                        {lang === 'TH' ? `รหัสผ่านใหม่ (อย่างน้อย ${MIN_PASSWORD_LENGTH} ตัว มีตัวอักษรด้วย):` : `New password (min ${MIN_PASSWORD_LENGTH} chars):`}
                     </label>
                     <input
                         type="password"
@@ -126,11 +137,11 @@ export const ChangePasscodeModal = () => {
                         style={{ width: '100%', padding: '10px 14px', fontSize: '14px', borderRadius: '10px', marginTop: '6px', boxSizing: 'border-box' }}
                         placeholder={lang === 'TH' ? 'กรอกรหัสผ่านใหม่' : 'Enter new passcode'}
                         value={newPasscode}
+                        autoComplete="new-password"
                         onChange={(e) => {
                             setNewPasscode(e.target.value);
                             setErrorMsg('');
                         }}
-                        autoFocus
                     />
                 </div>
 

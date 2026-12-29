@@ -22,18 +22,15 @@ export const Navbar = ({ onOpenLogin, onOpenTour, onOpenDbSettings }) => {
         supabaseClient, 
         activeAgentName, 
         isSupervisor, 
-        setActiveAgentName,
-        activeAgent 
+        signOutStaff,
+        activeAgent
     } = useApp();
 
     const canBackOffice = activeAgent?.permissions?.canBackOffice || isSupervisor;
 
     const handleLogout = async () => {
         if (await confirmDialog(lang === 'TH' ? `🚪 ยืนยันการออกจากระบบของบัญชี [${activeAgentName}]?` : `🚪 Confirm logout from account [${activeAgentName}]?`)) {
-            localStorage.setItem('mc_logged_out', 'true');
-            localStorage.removeItem('mc_active_agent_name');
-            setActiveAgentName('');
-            if (onOpenLogin) onOpenLogin();
+            await signOutStaff();
         }
     };
 

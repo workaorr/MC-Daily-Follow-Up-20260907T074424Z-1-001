@@ -30,7 +30,9 @@ export const DbSettingsModal = ({ isOpen, onClose }) => {
         try {
             const client = createSupabaseInstance(inputUrl.trim(), inputKey.trim());
             if (!client) throw new Error('Client creation failed');
-            const { error } = await client.from('mc_agents').select('id').limit(1);
+            // mc_ping works before sign-in; older databases without it: fall back to a table read
+            let { error } = await client.rpc('mc_ping');
+            if (error) ({ error } = await client.from('mc_agents').select('id').limit(1));
             if (error) throw error;
             setTestStatus('success');
             setTestMsg(lang === 'TH' ? '✅ เชื่อมต่อ Supabase สำเร็จ!' : '✅ Connected successfully!');

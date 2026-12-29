@@ -1,300 +1,212 @@
 // Staff Login Component (Full-page & Modal Mode)
+// Sign-in goes through Supabase Auth (see src/services/staffAuth.js).
+// First time per person: old 4-digit PIN once, then a new password (8+ chars).
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
-import { verifyPasscode, hashPasscode } from '../../utils/auth';
-import { APP_CONFIG } from '../../constants/config';
-import { pushAgentToCloud } from '../../services/supabase';
-import { 
-    PhoneOutgoing, 
-    Lock, 
-    LogIn, 
-    Eye, 
-    EyeOff, 
-    Globe, 
-    Sun, 
-    Moon, 
+import {
+    loadLoginDirectory,
+    signInStaff,
+    checkSetupPin,
+    completeSetup,
+    emailConfirmationOff,
+    setSetupPin,
+    authReasonText,
+    MIN_PASSWORD_LENGTH
+} from '../../services/staffAuth';
+import { notify } from '../../utils/notify';
+import {
+    PhoneOutgoing,
+    Lock,
+    LogIn,
+    Eye,
+    EyeOff,
+    Globe,
+    Sun,
+    Moon,
     X,
     ShieldCheck,
-    CheckCircle2
+    KeyRound
 } from 'lucide-react';
 
 export const LoginModal = ({ isOpen, onClose, isFullscreen = false }) => {
-    const { 
-        agents, 
-        setAgents, 
-        activeAgentName, 
-        setActiveAgentName, 
-        lang, 
-        setLang, 
-        theme, 
-        toggleTheme, 
-        supabaseClient, 
+    const {
+        activeAgentName,
+        lang,
+        setLang,
+        theme,
+        toggleTheme,
+        supabaseClient,
+        supabaseUrl,
+        supabaseKey,
         writeLog,
         isLockedDueToInactivity,
         setIsLockedDueToInactivity,
-        setIsLoginModalOpen
+        setIsLoginModalOpen,
+        applyStaffSession,
+        signOutStaff
     } = useApp();
 
-    const [selectedAgentName, setSelectedAgentName] = useState(() => {
-        if (activeAgentName) return activeAgentName;
-        const lastSaved = localStorage.getItem('mc_last_selected_agent');
-        if (lastSaved) return lastSaved;
-        const firstActive = (agents || []).find(a => !a.isArchived && a.isActive !== false);
-        return firstActive ? firstActive.name : ((agents && agents[0]) ? agents[0].name : '');
-    });
+    const th = lang === 'TH';
+
+    // Names come from the server (mc_login_directory); nothing about PINs is sent to the browser
+    const [directory, setDirectory] = useState([]);
+    const [directoryState, setDirectoryState] = useState({ loading: true, error: null });
+    const reloadDirectory = async () => {
+        setDirectoryState({ loading: true, error: null });
+        const res = await loadLoginDirectory(supabaseClient);
+        if (res.ok) {
+            setDirectory(res.entries);
+            setDirectoryState({ loading: false, error: null });
+        } else {
+            setDirectoryState({ loading: false, error: res });
+        }
+        return res;
+    };
+    useEffect(() => { reloadDirectory(); }, [supabaseClient]);
+
+    const [selectedAgentName, setSelectedAgentName] = useState(() => activeAgentName || localStorage.getItem('mc_last_selected_agent') || '');
+    useEffect(() => {
+        if (activeAgentName) { setSelectedAgentName(activeAgentName); return; }
+        if (directory.length > 0 && !directory.some(d => d.name === selectedAgentName)) {
+            const first = directory.find(d => d.is_active && !d.is_locked) || directory[0];
+            setSelectedAgentName(first.name);
+        }
+    }, [directory, activeAgentName]);
+
+    const matched = useMemo(() => directory.find(d => d.name === selectedAgentName) || null, [directory, selectedAgentName]);
+
+    // step: 'password' (normal) | 'pin' (first time: old PIN) | 'newPassword' (first time: choose password)
+    const [step, setStep] = useState('password');
     const [passwordInput, setPasswordInput] = useState('');
+    const [newPassword, setNewPassword] = useState('');
+    const [newPassword2, setNewPassword2] = useState('');
+    const [verifiedPin, setVerifiedPin] = useState('');
     const [showPassword, setShowPassword] = useState(false);
     const [errorMsg, setErrorMsg] = useState('');
-    const [failedAttempts, setFailedAttempts] = useState(0);
-    const [lockoutUntil, setLockoutUntil] = useState(0);
-    const [lockoutRemaining, setLockoutRemaining] = useState(0);
+    const [busy, setBusy] = useState(false);
 
-    // Supervisor Quick Unlock state
-    const supervisorsList = useMemo(() => {
-        return (agents || []).filter(a => a.role === 'SUPERVISOR' && !a.isArchived && a.isActive !== false);
-    }, [agents]);
+    useEffect(() => {
+        setStep(matched && matched.needs_setup ? 'pin' : 'password');
+        setPasswordInput(''); setNewPassword(''); setNewPassword2(''); setVerifiedPin('');
+        if (matched && matched.is_locked) setErrorMsg(authReasonText({ reason: 'locked' }, lang));
+        else setErrorMsg('');
+    }, [matched && matched.name, matched && matched.needs_setup, matched && matched.is_locked]);
 
+    // Supervisor reset (locked account / forgotten password)
+    const supervisorsList = useMemo(() => directory.filter(d => d.role === 'SUPERVISOR' && !d.needs_setup && d.is_active && !d.is_locked), [directory]);
     const [showSuperUnlock, setShowSuperUnlock] = useState(false);
     const [superUnlockName, setSuperUnlockName] = useState('');
-    const [superUnlockPasscode, setSuperUnlockPasscode] = useState('');
-    const [superNewPassForAgent, setSuperNewPassForAgent] = useState('1234');
+    const [superUnlockPassword, setSuperUnlockPassword] = useState('');
+    const [superNewPin, setSuperNewPin] = useState('');
     const [superUnlockError, setSuperUnlockError] = useState('');
-    const [superUnlockSuccess, setSuperUnlockSuccess] = useState('');
-
     useEffect(() => {
-        if (!superUnlockName && supervisorsList.length > 0) {
-            setSuperUnlockName(supervisorsList[0].name);
-        }
-    }, [supervisorsList, superUnlockName]);
-
-    // Matched agent lookup
-    const matchedAgent = useMemo(() => {
-        return (agents || []).find(a => a.name === selectedAgentName) || null;
-    }, [agents, selectedAgentName]);
-
-    // Keep selectedAgentName in sync with activeAgentName or fallback
+        if (!supervisorsList.some(s => s.name === superUnlockName) && supervisorsList.length > 0) setSuperUnlockName(supervisorsList[0].name);
+    }, [supervisorsList]);
     useEffect(() => {
-        if (activeAgentName) {
-            setSelectedAgentName(activeAgentName);
-        } else if (!selectedAgentName && agents && agents.length > 0) {
-            const lastSaved = localStorage.getItem('mc_last_selected_agent');
-            const foundSaved = agents.find(a => a.name === lastSaved && !a.isArchived && a.isActive !== false);
-            if (foundSaved) {
-                setSelectedAgentName(foundSaved.name);
-            } else {
-                const firstActive = agents.find(a => !a.isArchived && a.isActive !== false);
-                if (firstActive) setSelectedAgentName(firstActive.name);
-            }
-        }
-    }, [activeAgentName, agents, selectedAgentName]);
-
-    // Auto-detect locked account when selected
-    useEffect(() => {
-        if (matchedAgent && matchedAgent.isLocked) {
-            setShowSuperUnlock(true);
-            setErrorMsg(lang === 'TH' 
-                ? `🔒 บัญชี [${matchedAgent.name}] ถูกระงับการใช้งานเนื่องจากกรอกรหัสผ่านผิดครบ 3 ครั้ง กรุณาให้หัวหน้า (Supervisor) ปลดล็อกด้านล่าง หรือเลือกบัญชีพนักงานท่านอื่น` 
-                : `🔒 Account [${matchedAgent.name}] is locked due to 3 failed attempts. Please unlock below or switch account.`);
-        } else {
-            setShowSuperUnlock(false);
-            setSuperUnlockError('');
-        }
-    }, [matchedAgent, lang]);
+        setShowSuperUnlock(Boolean(matched && matched.is_locked));
+        setSuperUnlockError('');
+    }, [matched && matched.name, matched && matched.is_locked]);
 
     if (!isOpen && !isFullscreen) return null;
 
-    // Supervisor in-place unlock handler
-    const handleSupervisorDirectUnlock = async () => {
-        if (!superUnlockName) {
-            setSuperUnlockError(lang === 'TH' ? 'กรุณาเลือกบัญชีหัวหน้า' : 'Please select supervisor account');
-            return;
-        }
-        if (!superUnlockPasscode) {
-            setSuperUnlockError(lang === 'TH' ? 'กรุณากรอกรหัสผ่านของหัวหน้า' : 'Please enter supervisor passcode');
-            return;
-        }
+    const isLocked = Boolean(matched && matched.is_locked);
+    const isInactive = Boolean(matched && !matched.is_active);
 
-        const superAccount = (agents || []).find(a => a.name === superUnlockName);
-        if (!superAccount) {
-            setSuperUnlockError(lang === 'TH' ? 'ไม่พบบัญชีหัวหน้า' : 'Supervisor not found');
-            return;
-        }
+    // applyStaffSession needs the auth user id (it starts the data download)
+    const finishWithSession = async (agent) => {
+        const { data } = await supabaseClient.auth.getSession();
+        localStorage.setItem('mc_last_selected_agent', agent.name);
+        applyStaffSession(agent, data && data.session ? data.session.user.id : null);
+        writeLog('AUTH', `เข้าสู่ระบบสำเร็จในนาม [${agent.name}] (${agent.role})`, 'success', agent.name);
+        if (setIsLockedDueToInactivity) setIsLockedDueToInactivity(false);
+        if (setIsLoginModalOpen) setIsLoginModalOpen(false);
+        if (onClose) onClose();
+    };
 
-        const isSuperMatch = await verifyPasscode(superUnlockPasscode, superAccount.passcode || '1234');
-        if (!isSuperMatch) {
-            setSuperUnlockError(lang === 'TH' ? 'รหัสผ่านหัวหน้าไม่ถูกต้อง กรุณาตรวจสอบใหม่' : 'Incorrect supervisor passcode');
-            return;
-        }
-
-        const newPass = superNewPassForAgent.trim() || '1234';
-        const hashed = await hashPasscode(newPass);
-
-        const updated = (agents || []).map(a => {
-            if (a.name === selectedAgentName) {
-                const unlocked = {
-                    ...a,
-                    isLocked: false,
-                    lockedReason: null,
-                    lockedAt: null,
-                    isActive: true,
-                    passcode: hashed
-                };
-                if (supabaseClient) {
-                    pushAgentToCloud(supabaseClient, unlocked);
-                }
-                return unlocked;
-            }
-            return a;
-        });
-
-        setAgents(updated);
-        localStorage.setItem('mc_agents', JSON.stringify(updated));
-        writeLog('AUTH', `👑 หัวหน้า [${superUnlockName}] ได้ปลดล็อกบัญชี [${selectedAgentName}] และตั้งรหัสผ่านใหม่สำเร็จ`, 'success', superUnlockName);
-
-        setShowSuperUnlock(false);
-        setSuperUnlockPasscode('');
-        setSuperUnlockError('');
-        setErrorMsg('');
-        setFailedAttempts(0);
-        setSuperUnlockSuccess(lang === 'TH' 
-            ? `✅ ปลดล็อกบัญชี [${selectedAgentName}] สำเร็จแล้ว! รหัสใหม่คือ "${newPass}" สามารถเข้าสู่ระบบได้ทันที`
-            : `✅ Unlocked account [${selectedAgentName}] successfully! New passcode is "${newPass}"`);
+    const handleFailure = async (res) => {
+        setErrorMsg(authReasonText(res, lang));
+        if (res.locked || res.reason === 'locked' || res.reason === 'not_linked' || res.reason === 'already_set_up') await reloadDirectory();
     };
 
     const handleConfirmLogin = async () => {
-        if (lockoutRemaining > 0) return;
-        if (!selectedAgentName) {
-            setErrorMsg(lang === 'TH' ? 'กรุณาเลือกบัญชีพนักงาน' : 'Please select a staff account');
-            return;
-        }
-
-        if (!matchedAgent) {
-            setErrorMsg(lang === 'TH' ? 'ไม่พบบัญชีพนักงานในระบบ' : 'Staff account not found');
-            return;
-        }
-
-        if (matchedAgent.isLocked) {
-            setErrorMsg(lang === 'TH' 
-                ? `🔒 บัญชี [${matchedAgent.name}] ถูกระงับการใช้งานเนื่องจากกรอกรหัสผ่านผิดครบ 3 ครั้ง กรุณาให้หัวหน้า (Supervisor) ปลดล็อกและตั้งรหัสผ่านใหม่` 
-                : `🔒 Account [${matchedAgent.name}] is locked due to 3 failed attempts. Please contact a Supervisor to unlock.`);
-            return;
-        }
-
-        if (matchedAgent.isActive === false || matchedAgent.isArchived) {
-            setErrorMsg(lang === 'TH' ? 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อหัวหน้า' : 'This account is suspended. Contact supervisor');
-            return;
-        }
-
-        const storedPasscode = matchedAgent.passcode || '1234';
-        let isMatch = await verifyPasscode(passwordInput, storedPasscode);
-
-        // Fallback: check Supabase remote passcode directly in case updated on another device
-        if (!isMatch && supabaseClient) {
-            try {
-                const { data: remoteData } = await supabaseClient
-                    .from('mc_agents')
-                    .select('passcode')
-                    .eq('name', selectedAgentName)
-                    .maybeSingle();
-
-                if (remoteData && remoteData.passcode) {
-                    isMatch = await verifyPasscode(passwordInput, remoteData.passcode);
-                    if (isMatch) {
-                        const updated = agents.map(a => a.name === selectedAgentName ? { ...a, passcode: remoteData.passcode } : a);
-                        setAgents(updated);
-                        localStorage.setItem('mc_agents', JSON.stringify(updated));
-                    }
-                }
-            } catch (e) {
-                console.warn('Fallback remote verification error', e);
-            }
-        }
-
-        if (!isMatch) {
-            const nextAttempts = failedAttempts + 1;
-            setFailedAttempts(nextAttempts);
-            const maxAttempts = APP_CONFIG.MAX_LOGIN_ATTEMPTS || 3;
-
-            if (nextAttempts >= maxAttempts) {
-                // 🔒 PERMANENT LOCK: Account is locked until a Supervisor unlocks it!
-                const updatedAgents = (agents || []).map(a => {
-                    if (a.name === selectedAgentName) {
-                        const updated = {
-                            ...a,
-                            isLocked: true,
-                            lockedReason: 'FAILED_ATTEMPTS_3',
-                            lockedAt: new Date().toISOString()
-                        };
-                        if (supabaseClient) {
-                            pushAgentToCloud(supabaseClient, updated);
-                        }
-                        return updated;
-                    }
-                    return a;
-                });
-
-                setAgents(updatedAgents);
-                localStorage.setItem('mc_agents', JSON.stringify(updatedAgents));
-                setFailedAttempts(0);
-                setPasswordInput('');
-                
-                const lockMsg = lang === 'TH'
-                    ? `🔒 บัญชี [${selectedAgentName}] ถูกล็อกแล้วเนื่องจากกรอกรหัสผ่านผิดครบ 3 ครั้ง กรุณาติดต่อหัวหน้า (Supervisor) เพื่อปลดล็อกและตั้งรหัสผ่านใหม่`
-                    : `🔒 Account [${selectedAgentName}] has been locked due to 3 failed attempts. Please contact a Supervisor to unlock and reset passcode.`;
-                setErrorMsg(lockMsg);
-                writeLog('SECURITY', `🔒 บัญชี [${selectedAgentName}] ถูกล็อกเนื่องจากกรอกรหัสผ่านผิดครบ 3 ครั้ง - ต้องให้หัวหน้า (Supervisor) ปลดล็อกเท่านั้น`, 'danger', selectedAgentName);
-            } else {
-                setErrorMsg(lang === 'TH'
-                    ? `รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง (ครั้งที่ ${nextAttempts}/${maxAttempts})`
-                    : `Incorrect passcode. Please try again (${nextAttempts}/${maxAttempts})`);
-            }
-            return;
-        }
-
-        // Login Success
-        const loginTimestamp = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Bangkok' }).replace('T', ' ');
-        setFailedAttempts(0);
-        setLockoutUntil(0);
-        setActiveAgentName(selectedAgentName);
-        localStorage.setItem('mc_active_agent_name', selectedAgentName);
-        localStorage.setItem('mc_last_selected_agent', selectedAgentName);
-        localStorage.removeItem('mc_logged_out');
-        setPasswordInput('');
+        if (busy || !matched) return;
+        if (isLocked) { setErrorMsg(authReasonText({ reason: 'locked' }, lang)); return; }
+        if (isInactive) { setErrorMsg(authReasonText({ reason: 'inactive' }, lang)); return; }
+        setBusy(true);
         setErrorMsg('');
-        setShowPassword(false);
-        writeLog('AUTH', `เข้าสู่ระบบสำเร็จในนาม [${selectedAgentName}] (${matchedAgent.role})`, 'success', selectedAgentName);
-
-        // Record last login in state & Supabase
-        const updatedAgents = agents.map(a => a.id === matchedAgent.id ? { ...a, lastLoginAt: loginTimestamp } : a);
-        setAgents(updatedAgents);
-        localStorage.setItem('mc_agents', JSON.stringify(updatedAgents));
-
-        if (supabaseClient) {
-            supabaseClient
-                .from('mc_agents')
-                .update({ last_login_at: loginTimestamp })
-                .eq('name', selectedAgentName)
-                .then();
-        }
-
-        // Auto-upgrade plain text to SHA-256 hash if needed
-        if (matchedAgent.passcode && matchedAgent.passcode.length < 32) {
-            try {
-                const hashed = await hashPasscode(passwordInput.trim());
-                const upgraded = agents.map(a => a.id === matchedAgent.id ? { ...a, passcode: hashed } : a);
-                setAgents(upgraded);
-                localStorage.setItem('mc_agents', JSON.stringify(upgraded));
-                if (supabaseClient) {
-                    supabaseClient.from('mc_agents').update({ passcode: hashed }).eq('name', selectedAgentName).then();
+        try {
+            if (step === 'password') {
+                if (!passwordInput) { setErrorMsg(th ? 'กรุณากรอกรหัสผ่าน' : 'Enter your password'); return; }
+                const res = await signInStaff(supabaseClient, matched, passwordInput);
+                if (!res.ok) { setPasswordInput(''); await handleFailure(res); return; }
+                setPasswordInput('');
+                await finishWithSession(res.agent);
+            } else if (step === 'pin') {
+                if (!passwordInput.trim()) { setErrorMsg(th ? 'กรุณากรอกรหัส 4 หลักเดิม' : 'Enter your old PIN'); return; }
+                const res = await checkSetupPin(supabaseClient, matched, passwordInput);
+                if (!res.ok) { setPasswordInput(''); await handleFailure(res); return; }
+                setVerifiedPin(passwordInput.trim());
+                setPasswordInput('');
+                setStep('newPassword');
+            } else {
+                if (newPassword.length < MIN_PASSWORD_LENGTH) { setErrorMsg(authReasonText({ reason: 'short_password' }, lang)); return; }
+                if (newPassword !== newPassword2) { setErrorMsg(th ? 'รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน' : 'Passwords do not match'); return; }
+                if (/^\d+$/.test(newPassword)) { setErrorMsg(th ? 'รหัสผ่านใหม่ต้องมีตัวอักษรด้วย ไม่ใช่ตัวเลขล้วน' : 'Use letters too, not only digits'); return; }
+                // Staff sign-in addresses can't receive mail: refuse if Supabase would wait for a confirmation email
+                const confirmOff = await emailConfirmationOff(supabaseUrl, supabaseKey);
+                if (confirmOff === false) { setErrorMsg(authReasonText({ reason: 'email_confirm_on' }, lang)); return; }
+                const res = await completeSetup(supabaseClient, matched, verifiedPin, newPassword);
+                if (!res.ok) {
+                    await handleFailure(res);
+                    if (res.reason === 'wrong_pin' || res.locked) setStep('pin');
+                    return;
                 }
-            } catch (e) {}
+                setNewPassword(''); setNewPassword2(''); setVerifiedPin('');
+                notify.success(th ? `✅ ตั้งรหัสผ่านใหม่ให้ [${res.agent.name}] เรียบร้อย ครั้งต่อไปใช้รหัสผ่านนี้เข้าสู่ระบบ` : `✅ New password saved for [${res.agent.name}]`);
+                await finishWithSession(res.agent);
+            }
+        } catch (e) {
+            setErrorMsg(authReasonText({ reason: 'error', message: e.message }, lang));
+        } finally {
+            setBusy(false);
         }
-
-        if (setIsLockedDueToInactivity) setIsLockedDueToInactivity(false);
-        if (setIsLoginModalOpen) setIsLoginModalOpen(false);
-
-        if (onClose) onClose();
     };
+
+    // Supervisor signs in here, gives the locked person a temporary PIN, then signs out again
+    const handleSupervisorDirectUnlock = async () => {
+        if (busy) return;
+        const superEntry = supervisorsList.find(s => s.name === superUnlockName);
+        if (!superEntry) { setSuperUnlockError(th ? 'กรุณาเลือกบัญชีหัวหน้า' : 'Select a supervisor'); return; }
+        if (!superUnlockPassword) { setSuperUnlockError(th ? 'กรุณากรอกรหัสผ่านของหัวหน้า' : 'Enter the supervisor password'); return; }
+        if (!/^[0-9]{4,6}$/.test(superNewPin.trim())) { setSuperUnlockError(authReasonText({ reason: 'bad_pin' }, lang)); return; }
+        setBusy(true);
+        setSuperUnlockError('');
+        const wasSignedInAs = activeAgentName;
+        try {
+            if (wasSignedInAs !== superEntry.name) {
+                const login = await signInStaff(supabaseClient, superEntry, superUnlockPassword);
+                if (!login.ok) { setSuperUnlockPassword(''); setSuperUnlockError(authReasonText(login, lang)); await reloadDirectory(); return; }
+            }
+            const res = await setSetupPin(supabaseClient, matched.name, superNewPin.trim());
+            if (!res.ok) { setSuperUnlockError(authReasonText(res, lang)); return; }
+            notify.success(th
+                ? `✅ ปลดล็อก [${matched.name}] แล้ว รหัสชั่วคราวคือ "${superNewPin.trim()}"\nให้พนักงานเลือกชื่อ กรอกรหัสนี้ แล้วตั้งรหัสผ่านใหม่`
+                : `✅ [${matched.name}] unlocked. Temporary PIN: "${superNewPin.trim()}". They will choose a new password at sign-in.`, { duration: 0 });
+            setSuperUnlockPassword(''); setSuperNewPin('');
+            setShowSuperUnlock(false);
+            await reloadDirectory();
+        } finally {
+            // Don't leave the supervisor signed in on someone else's screen
+            if (wasSignedInAs !== superEntry.name) await signOutStaff();
+            setBusy(false);
+        }
+    };
+
+    const stepTitle = step === 'pin'
+        ? (th ? 'เข้าสู่ระบบครั้งแรก: กรอกรหัส 4 หลักเดิม' : 'First sign-in: enter your old PIN')
+        : step === 'newPassword'
+            ? (th ? `ตั้งรหัสผ่านใหม่ (อย่างน้อย ${MIN_PASSWORD_LENGTH} ตัว มีตัวอักษรด้วย)` : `Choose a new password (${MIN_PASSWORD_LENGTH}+ characters)`)
+            : (th ? 'รหัสผ่าน (Password):' : 'Password:');
 
     const content = (
         <div style={{
@@ -310,15 +222,7 @@ export const LoginModal = ({ isOpen, onClose, isFullscreen = false }) => {
             {!isFullscreen && onClose && (
                 <button
                     onClick={onClose}
-                    style={{
-                        position: 'absolute',
-                        top: '16px',
-                        right: '16px',
-                        background: 'none',
-                        border: 'none',
-                        color: 'var(--text-muted)',
-                        cursor: 'pointer'
-                    }}
+                    style={{ position: 'absolute', top: '16px', right: '16px', background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}
                 >
                     <X size={20} />
                 </button>
@@ -330,8 +234,8 @@ export const LoginModal = ({ isOpen, onClose, isFullscreen = false }) => {
                     height: '60px',
                     margin: '0 auto 12px auto',
                     borderRadius: '18px',
-                    background: isLockedDueToInactivity 
-                        ? 'linear-gradient(135deg, #f59e0b 0%, #ef4444 100%)' 
+                    background: isLockedDueToInactivity
+                        ? 'linear-gradient(135deg, #f59e0b 0%, #ef4444 100%)'
                         : 'linear-gradient(135deg, #7c3aed 0%, #a855f7 50%, #ec4899 100%)',
                     display: 'flex',
                     alignItems: 'center',
@@ -342,36 +246,52 @@ export const LoginModal = ({ isOpen, onClose, isFullscreen = false }) => {
                     {isLockedDueToInactivity ? <Lock size={30} /> : <PhoneOutgoing size={30} />}
                 </div>
                 <h2 style={{ fontSize: '20px', fontWeight: 800, margin: 0, color: 'var(--text-main)' }}>
-                    {isLockedDueToInactivity 
-                        ? (lang === 'TH' ? '🔒 ล็อกหน้าจออัตโนมัติ' : '🔒 Session Locked')
-                        : (lang === 'TH' ? 'เข้าสู่ระบบเจ้าหน้าที่' : 'Staff Sign In')}
+                    {isLockedDueToInactivity
+                        ? (th ? '🔒 ล็อกหน้าจออัตโนมัติ' : '🔒 Session Locked')
+                        : (th ? 'เข้าสู่ระบบเจ้าหน้าที่' : 'Staff Sign In')}
                 </h2>
                 <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
                     {isLockedDueToInactivity
-                        ? (lang === 'TH' ? `ไม่มีการใช้งานเกิน 15 นาที กรุณากรอกรหัสผ่านเพื่อใช้งานต่อ` : `Inactive for 15 minutes. Enter passcode to continue`)
-                        : (lang === 'TH' ? 'กรุณาเลือกบัญชีและกรอกรหัสผ่านเพื่อเข้าใช้งาน' : 'Select staff account and enter passcode')}
+                        ? (th ? 'ไม่มีการใช้งานเกิน 15 นาที กรุณากรอกรหัสผ่านเพื่อใช้งานต่อ' : 'Inactive for 15 minutes. Enter your password to continue')
+                        : (th ? 'กรุณาเลือกบัญชีและกรอกรหัสผ่านเพื่อเข้าใช้งาน' : 'Select staff account and enter password')}
                 </p>
             </div>
 
-            {superUnlockSuccess && (
-                <div style={{
-                    background: 'rgba(16, 185, 129, 0.15)',
-                    border: '1px solid rgba(16, 185, 129, 0.35)',
-                    color: '#10b981',
-                    padding: '12px 14px',
-                    borderRadius: '12px',
-                    fontSize: '12.5px',
-                    marginBottom: '18px',
-                    textAlign: 'center',
-                    fontWeight: 700,
-                    lineHeight: 1.5
-                }}>
-                    {superUnlockSuccess}
+            {directoryState.error && (
+                <div data-testid="login-directory-error" style={{ background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.3)', color: 'var(--text-main)', padding: '14px 16px', borderRadius: '12px', fontSize: '12.5px', textAlign: 'left', lineHeight: 1.6 }}>
+                    <div style={{ color: '#ef4444', fontWeight: 700, marginBottom: '8px' }}>
+                        {directoryState.error.reason === 'not_installed'
+                            ? (th ? '⚠️ ยังดึงรายชื่อพนักงานไม่ได้: ฐานข้อมูลยังไม่ได้ติดตั้งระบบล็อกอินใหม่' : '⚠️ Staff list unavailable: the database is not set up for the new login yet')
+                            : authReasonText(directoryState.error, lang)}
+                    </div>
+                    {directoryState.error.reason === 'not_installed' && (
+                        <ol style={{ margin: '0 0 10px 18px', padding: 0, color: 'var(--text-muted)' }}>
+                            <li>{th ? 'Supabase → Authentication → Sign In / Providers → Email: ปิด "Confirm email"' : 'Supabase → Authentication → Email: turn off "Confirm email"'}</li>
+                            <li>{th ? 'Supabase → SQL Editor: รันไฟล์ supabase/staff_auth_setup.sql' : 'Supabase → SQL Editor: run supabase/staff_auth_setup.sql'}</li>
+                            <li>{th ? 'กดปุ่ม "ลองใหม่" ด้านล่าง' : 'Press "Try again" below'}</li>
+                        </ol>
+                    )}
+                    <button
+                        data-testid="login-directory-retry"
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={reloadDirectory}
+                        disabled={directoryState.loading}
+                        style={{ width: '100%', padding: '9px', fontSize: '13px', fontWeight: 700, borderRadius: '10px' }}
+                    >
+                        {directoryState.loading ? (th ? 'กำลังโหลด...' : 'Loading...') : (th ? '🔄 ลองใหม่' : '🔄 Try again')}
+                    </button>
+                </div>
+            )}
+
+            {!directoryState.error && directoryState.loading && directory.length === 0 && (
+                <div style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '13px', padding: '20px 0' }}>
+                    {th ? 'กำลังโหลดรายชื่อพนักงาน...' : 'Loading staff list...'}
                 </div>
             )}
 
             {errorMsg && (
-                <div style={{
+                <div data-testid="login-error" style={{
                     background: 'rgba(239, 68, 68, 0.15)',
                     border: '1px solid rgba(239, 68, 68, 0.3)',
                     color: '#ef4444',
@@ -387,83 +307,107 @@ export const LoginModal = ({ isOpen, onClose, isFullscreen = false }) => {
                 </div>
             )}
 
+            {/* The form only makes sense once the staff list has loaded */}
+            {!directoryState.error && directory.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                 <div>
                     <label style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '6px' }}>
-                        {lang === 'TH' ? 'บัญชีเจ้าหน้าที่ (Staff Account):' : 'Select Staff Account:'}
+                        {th ? 'บัญชีเจ้าหน้าที่ (Staff Account):' : 'Select Staff Account:'}
                     </label>
                     <select
+                        data-testid="login-agent"
                         className="select-input"
                         value={selectedAgentName}
-                        onChange={(e) => {
-                            setSelectedAgentName(e.target.value);
-                            setErrorMsg('');
-                            setSuperUnlockSuccess('');
-                        }}
+                        disabled={busy || directoryState.loading}
+                        onChange={(e) => { setSelectedAgentName(e.target.value); setErrorMsg(''); }}
                         style={{ width: '100%', padding: '12px 14px', borderRadius: '12px', fontSize: '14px' }}
                     >
-                        {(agents || []).filter(a => !a.isArchived).map(a => (
-                            <option key={a.id || a.name} value={a.name}>
-                                {a.isLocked ? '🔒 ' : (a.role === 'SUPERVISOR' ? '👑 ' : '👤 ')} {a.name} ({a.role}){a.isLocked ? (lang === 'TH' ? ' - ถูกล็อก' : ' - Locked') : ''}
+                        {directory.map(a => (
+                            <option key={a.id} value={a.name}>
+                                {a.is_locked ? '🔒 ' : (a.role === 'SUPERVISOR' ? '👑 ' : '👤 ')} {a.name} ({a.role}){a.is_locked ? (th ? ' - ถูกล็อก' : ' - Locked') : (a.needs_setup ? (th ? ' - ครั้งแรก' : ' - first sign-in') : '')}
                             </option>
                         ))}
                     </select>
                 </div>
 
-                <div>
-                    <label style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '6px' }}>
-                        {lang === 'TH' ? 'รหัสผ่าน (Passcode):' : 'Passcode:'}
-                    </label>
-                    <div style={{ position: 'relative' }}>
+                {step === 'newPassword' ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        <label style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <KeyRound size={14} /> {stepTitle}
+                        </label>
                         <input
+                            data-testid="login-new-password"
                             type={showPassword ? 'text' : 'password'}
                             className="text-input"
-                            placeholder={matchedAgent?.isLocked 
-                                ? (lang === 'TH' ? '🔒 บัญชีถูกล็อก (กรุณาให้หัวหน้าปลดล็อก)' : '🔒 Account is locked')
-                                : (lang === 'TH' ? 'กรอกรหัสผ่าน 4 หลัก...' : 'Enter passcode...')}
-                            value={passwordInput}
-                            onChange={(e) => {
-                                setPasswordInput(e.target.value);
-                                setErrorMsg('');
-                                setSuperUnlockSuccess('');
-                            }}
-                            onKeyDown={(e) => {
-                                if (e.key === 'Enter') handleConfirmLogin();
-                            }}
-                            disabled={matchedAgent?.isLocked || lockoutRemaining > 0}
-                            style={{ 
-                                width: '100%', 
-                                padding: '12px 42px 12px 14px', 
-                                borderRadius: '12px', 
-                                fontSize: '15px',
-                                opacity: matchedAgent?.isLocked ? 0.6 : 1,
-                                cursor: matchedAgent?.isLocked ? 'not-allowed' : 'text'
-                            }}
+                            autoComplete="new-password"
+                            placeholder={th ? 'รหัสผ่านใหม่' : 'New password'}
+                            value={newPassword}
+                            onChange={(e) => { setNewPassword(e.target.value); setErrorMsg(''); }}
+                            style={{ width: '100%', padding: '12px 14px', borderRadius: '12px', fontSize: '15px' }}
                         />
-                        <button
-                            type="button"
-                            onClick={() => setShowPassword(!showPassword)}
-                            disabled={matchedAgent?.isLocked}
-                            style={{
-                                position: 'absolute',
-                                right: '12px',
-                                top: '50%',
-                                transform: 'translateY(-50%)',
-                                background: 'none',
-                                border: 'none',
-                                color: 'var(--text-muted)',
-                                cursor: matchedAgent?.isLocked ? 'not-allowed' : 'pointer'
-                            }}
-                        >
-                            {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-                        </button>
+                        <input
+                            data-testid="login-new-password2"
+                            type={showPassword ? 'text' : 'password'}
+                            className="text-input"
+                            autoComplete="new-password"
+                            placeholder={th ? 'พิมพ์รหัสผ่านใหม่อีกครั้ง' : 'Repeat new password'}
+                            value={newPassword2}
+                            onChange={(e) => { setNewPassword2(e.target.value); setErrorMsg(''); }}
+                            onKeyDown={(e) => { if (e.key === 'Enter') handleConfirmLogin(); }}
+                            style={{ width: '100%', padding: '12px 14px', borderRadius: '12px', fontSize: '15px' }}
+                        />
                     </div>
-                </div>
+                ) : (
+                    <div>
+                        <label style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '6px' }}>
+                            {stepTitle}
+                        </label>
+                        <div style={{ position: 'relative' }}>
+                            <input
+                                data-testid="login-password"
+                                type={showPassword ? 'text' : 'password'}
+                                className="text-input"
+                                autoComplete={step === 'pin' ? 'off' : 'current-password'}
+                                placeholder={isLocked
+                                    ? (th ? '🔒 บัญชีถูกล็อก (กรุณาให้หัวหน้าปลดล็อก)' : '🔒 Account is locked')
+                                    : step === 'pin'
+                                        ? (th ? 'รหัส 4 หลักเดิม (ใช้ครั้งเดียว)' : 'Old PIN (used once)')
+                                        : (th ? 'กรอกรหัสผ่าน...' : 'Enter password...')}
+                                value={passwordInput}
+                                onChange={(e) => { setPasswordInput(e.target.value); setErrorMsg(''); }}
+                                onKeyDown={(e) => { if (e.key === 'Enter') handleConfirmLogin(); }}
+                                disabled={isLocked || busy}
+                                style={{
+                                    width: '100%',
+                                    padding: '12px 42px 12px 14px',
+                                    borderRadius: '12px',
+                                    fontSize: '15px',
+                                    opacity: isLocked ? 0.6 : 1,
+                                    cursor: isLocked ? 'not-allowed' : 'text'
+                                }}
+                            />
+                            <button
+                                type="button"
+                                onClick={() => setShowPassword(!showPassword)}
+                                disabled={isLocked}
+                                style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', color: 'var(--text-muted)', cursor: isLocked ? 'not-allowed' : 'pointer' }}
+                            >
+                                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                            </button>
+                        </div>
+                        {step === 'pin' && (
+                            <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '6px', lineHeight: 1.5 }}>
+                                {th ? 'ระบบเปลี่ยนเป็นรหัสผ่านแบบใหม่ ใช้รหัส 4 หลักเดิม (หรือรหัสชั่วคราวจากหัวหน้า) ครั้งเดียว แล้วตั้งรหัสผ่านใหม่' : 'Use your old PIN (or the temporary PIN from your Supervisor) once, then choose a new password.'}
+                            </div>
+                        )}
+                    </div>
+                )}
 
                 <button
+                    data-testid="login-submit"
                     className="btn btn-primary"
                     onClick={handleConfirmLogin}
-                    disabled={matchedAgent?.isLocked || lockoutRemaining > 0}
+                    disabled={isLocked || busy || !matched}
                     style={{
                         padding: '13px',
                         fontSize: '15px',
@@ -474,22 +418,31 @@ export const LoginModal = ({ isOpen, onClose, isFullscreen = false }) => {
                         alignItems: 'center',
                         justifyContent: 'center',
                         gap: '8px',
-                        background: (matchedAgent?.isLocked || lockoutRemaining > 0)
-                            ? 'rgba(100, 116, 139, 0.4)' 
-                            : 'linear-gradient(135deg, #7c3aed 0%, #a855f7 100%)',
-                        cursor: (matchedAgent?.isLocked || lockoutRemaining > 0) ? 'not-allowed' : 'pointer'
+                        background: (isLocked || busy) ? 'rgba(100, 116, 139, 0.4)' : 'linear-gradient(135deg, #7c3aed 0%, #a855f7 100%)',
+                        cursor: (isLocked || busy) ? 'not-allowed' : 'pointer'
                     }}
                 >
-                    {matchedAgent?.isLocked ? <Lock size={17} /> : (lockoutRemaining > 0 ? <Lock size={17} /> : <LogIn size={17} />)}
-                    {matchedAgent?.isLocked 
-                        ? (lang === 'TH' ? '🔒 บัญชีถูกล็อก (ให้หัวหน้าปลดล็อก)' : '🔒 Account Locked (Contact Supervisor)')
-                        : (lockoutRemaining > 0 
-                            ? (lang === 'TH' ? `กรุณารอ ${lockoutRemaining} วินาที...` : `Please wait ${lockoutRemaining}s...`) 
-                            : (lang === 'TH' ? 'เข้าสู่ระบบ (Sign In)' : 'Sign In'))}
+                    {isLocked ? <Lock size={17} /> : <LogIn size={17} />}
+                    {isLocked
+                        ? (th ? '🔒 บัญชีถูกล็อก (ให้หัวหน้าปลดล็อก)' : '🔒 Account Locked (Contact Supervisor)')
+                        : busy
+                            ? (th ? 'กำลังตรวจสอบ...' : 'Checking...')
+                            : step === 'pin'
+                                ? (th ? 'ถัดไป' : 'Next')
+                                : step === 'newPassword'
+                                    ? (th ? 'บันทึกรหัสผ่านใหม่และเข้าสู่ระบบ' : 'Save password and sign in')
+                                    : (th ? 'เข้าสู่ระบบ (Sign In)' : 'Sign In')}
                 </button>
 
-                {/* Supervisor Direct Unlock Box for Locked Account */}
-                {matchedAgent?.isLocked && (
+                {step === 'newPassword' && (
+                    <button type="button" onClick={() => { setStep('pin'); setVerifiedPin(''); setErrorMsg(''); }}
+                        style={{ background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: '12px', cursor: 'pointer', textDecoration: 'underline' }}>
+                        {th ? 'ย้อนกลับ' : 'Back'}
+                    </button>
+                )}
+
+                {/* Supervisor reset box for a locked account */}
+                {isLocked && (
                     <div style={{
                         marginTop: '12px',
                         padding: '14px',
@@ -503,150 +456,92 @@ export const LoginModal = ({ isOpen, onClose, isFullscreen = false }) => {
                                 type="button"
                                 className="btn btn-secondary"
                                 onClick={() => setShowSuperUnlock(true)}
-                                style={{
-                                    width: '100%',
-                                    padding: '10px 14px',
-                                    fontSize: '13px',
-                                    fontWeight: 700,
-                                    borderRadius: '10px',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    gap: '8px',
-                                    background: theme === 'light' ? '#ffffff' : 'rgba(245, 158, 11, 0.2)',
-                                    color: '#d97706',
-                                    border: '1px solid rgba(245, 158, 11, 0.4)',
-                                    cursor: 'pointer'
-                                }}
+                                style={{ width: '100%', padding: '10px 14px', fontSize: '13px', fontWeight: 700, borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', background: theme === 'light' ? '#ffffff' : 'rgba(245, 158, 11, 0.2)', color: '#d97706', border: '1px solid rgba(245, 158, 11, 0.4)', cursor: 'pointer' }}
                             >
                                 <span>👑</span>
-                                <span>{lang === 'TH' ? 'หัวหน้าปลดล็อกให้ตรงนี้ (Supervisor Unlock)' : 'Supervisor Unlock Here'}</span>
+                                <span>{th ? 'หัวหน้าปลดล็อกให้ตรงนี้ (Supervisor Unlock)' : 'Supervisor Unlock Here'}</span>
                             </button>
                         ) : (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', textAlign: 'left' }}>
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                     <span style={{ fontSize: '13px', fontWeight: 800, color: '#d97706', display: 'flex', alignItems: 'center', gap: '6px' }}>
                                         <ShieldCheck size={16} />
-                                        {lang === 'TH' ? '👑 ปลดล็อกโดยหัวหน้างาน' : '👑 Supervisor Direct Unlock'}
+                                        {th ? '👑 ปลดล็อกโดยหัวหน้างาน' : '👑 Supervisor Direct Unlock'}
                                     </span>
-                                    <button
-                                        type="button"
-                                        onClick={() => { setShowSuperUnlock(false); setSuperUnlockError(''); }}
-                                        style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '2px' }}
-                                    >
+                                    <button type="button" onClick={() => { setShowSuperUnlock(false); setSuperUnlockError(''); }} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '2px' }}>
                                         <X size={16} />
                                     </button>
                                 </div>
 
+                                {supervisorsList.length === 0 && (
+                                    <div style={{ color: '#d97706', fontSize: '11.5px', fontWeight: 600 }}>
+                                        {th ? 'ยังไม่มีหัวหน้าที่ตั้งรหัสผ่านใหม่แล้ว ให้หัวหน้าเข้าสู่ระบบครั้งแรกก่อน' : 'No supervisor has set a new password yet.'}
+                                    </div>
+                                )}
+
                                 {superUnlockError && (
-                                    <div style={{ color: '#ef4444', fontSize: '11.5px', fontWeight: 700, padding: '4px 0' }}>
+                                    <div data-testid="unlock-error" style={{ color: '#ef4444', fontSize: '11.5px', fontWeight: 700, padding: '4px 0' }}>
                                         ⚠️ {superUnlockError}
                                     </div>
                                 )}
 
                                 <div>
                                     <label style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>
-                                        {lang === 'TH' ? 'เลือกบัญชีหัวหน้า (Supervisor):' : 'Select Supervisor:'}
+                                        {th ? 'เลือกบัญชีหัวหน้า (Supervisor):' : 'Select Supervisor:'}
                                     </label>
-                                    <select
-                                        className="select-input"
-                                        value={superUnlockName}
-                                        onChange={(e) => setSuperUnlockName(e.target.value)}
-                                        style={{ width: '100%', padding: '8px 10px', fontSize: '13px', borderRadius: '8px' }}
-                                    >
-                                        {supervisorsList.map(s => (
-                                            <option key={s.id || s.name} value={s.name}>
-                                                👑 {s.name}
-                                            </option>
-                                        ))}
+                                    <select className="select-input" value={superUnlockName} onChange={(e) => setSuperUnlockName(e.target.value)} style={{ width: '100%', padding: '8px 10px', fontSize: '13px', borderRadius: '8px' }}>
+                                        {supervisorsList.map(s => (<option key={s.id} value={s.name}>👑 {s.name}</option>))}
                                     </select>
                                 </div>
 
                                 <div>
                                     <label style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>
-                                        {lang === 'TH' ? 'รหัสผ่านของหัวหน้า (Supervisor Passcode):' : 'Supervisor Passcode:'}
+                                        {th ? 'รหัสผ่านของหัวหน้า:' : 'Supervisor Password:'}
                                     </label>
-                                    <input
-                                        type="password"
-                                        className="text-input"
-                                        placeholder={lang === 'TH' ? 'กรอกรหัสผ่านหัวหน้า...' : 'Supervisor passcode...'}
-                                        value={superUnlockPasscode}
-                                        onChange={(e) => setSuperUnlockPasscode(e.target.value)}
-                                        style={{ width: '100%', padding: '8px 12px', fontSize: '13px', borderRadius: '8px' }}
-                                    />
+                                    <input data-testid="unlock-super-password" type="password" className="text-input" autoComplete="off"
+                                        placeholder={th ? 'กรอกรหัสผ่านหัวหน้า...' : 'Supervisor password...'}
+                                        value={superUnlockPassword} onChange={(e) => setSuperUnlockPassword(e.target.value)}
+                                        style={{ width: '100%', padding: '8px 12px', fontSize: '13px', borderRadius: '8px' }} />
                                 </div>
 
                                 <div>
                                     <label style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>
-                                        {lang === 'TH' ? `กำหนดรหัสใหม่ให้ [${selectedAgentName}] (New Passcode):` : 'New Passcode for Staff:'}
+                                        {th ? `รหัสชั่วคราวให้ [${selectedAgentName}] (ตัวเลข 4-6 หลัก):` : 'Temporary PIN (4-6 digits):'}
                                     </label>
-                                    <input
-                                        type="text"
-                                        className="text-input"
-                                        placeholder={lang === 'TH' ? 'รหัสใหม่ 4 หลัก (เช่น 1234)' : 'New passcode (e.g. 1234)'}
-                                        value={superNewPassForAgent}
-                                        onChange={(e) => setSuperNewPassForAgent(e.target.value)}
-                                        style={{ width: '100%', padding: '8px 12px', fontSize: '13px', borderRadius: '8px', fontWeight: 700, letterSpacing: '2px' }}
-                                    />
+                                    <input data-testid="unlock-new-pin" type="text" inputMode="numeric" className="text-input" autoComplete="off"
+                                        placeholder={th ? 'เช่น 4821' : 'e.g. 4821'}
+                                        value={superNewPin} onChange={(e) => setSuperNewPin(e.target.value)}
+                                        style={{ width: '100%', padding: '8px 12px', fontSize: '13px', borderRadius: '8px', fontWeight: 700, letterSpacing: '2px' }} />
                                 </div>
 
                                 <button
+                                    data-testid="unlock-submit"
                                     type="button"
                                     className="btn btn-primary"
                                     onClick={handleSupervisorDirectUnlock}
-                                    style={{
-                                        padding: '10px',
-                                        fontSize: '13px',
-                                        fontWeight: 700,
-                                        borderRadius: '10px',
-                                        marginTop: '6px',
-                                        background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                                        color: '#ffffff',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'center',
-                                        gap: '6px',
-                                        cursor: 'pointer'
-                                    }}
+                                    disabled={busy || supervisorsList.length === 0}
+                                    style={{ padding: '10px', fontSize: '13px', fontWeight: 700, borderRadius: '10px', marginTop: '6px', background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)', color: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', cursor: 'pointer' }}
                                 >
                                     <ShieldCheck size={15} />
-                                    <span>{lang === 'TH' ? 'ยืนยันปลดล็อกและตั้งรหัสผ่านใหม่' : 'Confirm Unlock & Reset Passcode'}</span>
+                                    <span>{th ? 'ยืนยันปลดล็อกและตั้งรหัสชั่วคราว' : 'Unlock & set temporary PIN'}</span>
                                 </button>
                             </div>
                         )}
                     </div>
                 )}
 
-                {matchedAgent?.isLocked && supervisorsList.length > 0 && (
+                {isLocked && supervisorsList.length > 0 && (
                     <button
                         type="button"
-                        onClick={() => {
-                            setSelectedAgentName(supervisorsList[0].name);
-                            setPasswordInput('');
-                            setErrorMsg('');
-                            setShowSuperUnlock(false);
-                        }}
-                        style={{
-                            background: 'none',
-                            border: 'none',
-                            color: '#a855f7',
-                            fontSize: '12.5px',
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                            textDecoration: 'underline',
-                            marginTop: '4px',
-                            textAlign: 'center',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: '4px'
-                        }}
+                        onClick={() => { setSelectedAgentName(supervisorsList[0].name); setErrorMsg(''); setShowSuperUnlock(false); }}
+                        style={{ background: 'none', border: 'none', color: '#a855f7', fontSize: '12.5px', fontWeight: 600, cursor: 'pointer', textDecoration: 'underline', marginTop: '4px', textAlign: 'center', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}
                     >
                         <span>👑</span>
-                        <span>{lang === 'TH' ? `สลับไปเข้าสู่ระบบด้วยบัญชีหัวหน้า [${supervisorsList[0].name}]` : `Switch to Supervisor [${supervisorsList[0].name}]`}</span>
+                        <span>{th ? `สลับไปเข้าสู่ระบบด้วยบัญชีหัวหน้า [${supervisorsList[0].name}]` : `Switch to Supervisor [${supervisorsList[0].name}]`}</span>
                     </button>
                 )}
             </div>
+            )}
         </div>
     );
 

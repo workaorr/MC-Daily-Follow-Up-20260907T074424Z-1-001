@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import { useApp } from '../../context/AppContext';
-import { pushCustomerToCloud } from '../../services/supabase';
+import { pushCustomerToCloud, fetchAllRows } from '../../services/supabase';
 import { 
     UploadCloud, 
     FileCheck2, 
@@ -21,6 +21,8 @@ import {
 import { notify, confirmDialog } from '../../utils/notify';
 import { recordImportBatch, depositFields } from '../../utils/importHistory';
 import { customerLabel } from '../../utils/undoManager';
+import { parseDepositDate, detectDayMonthOrder, canonicalDepositDate, localDateString, shiftDate } from '../../utils/depositDate';
+import { readDepositSheet } from '../../utils/depositFile';
 import ImportHistoryPanel from '../../components/common/ImportHistoryPanel';
 
 export const UploadDepositsView = () => {
@@ -38,6 +40,7 @@ export const UploadDepositsView = () => {
 
     const [uploadedDepositFileName, setUploadedDepositFileName] = useState('');
     const [depositPreviewData, setDepositPreviewData] = useState(null);
+    const [skipLegacyDups, setSkipLegacyDups] = useState(true);
     const [isImportingDeposits, setIsImportingDeposits] = useState(false);
     const [recentDeposits, setRecentDeposits] = useState([]);
     const [isLoadingDeposits, setIsLoadingDeposits] = useState(false);
@@ -86,10 +89,8 @@ export const UploadDepositsView = () => {
         reader.onload = async function(evt) {
             try {
                 const data = new Uint8Array(evt.target.result);
-                const workbook = XLSX.read(data, { type: 'array', cellDates: true });
-                const worksheet = workbook.Sheets[workbook.SheetNames[0]];
-                const jsonData = XLSX.utils.sheet_to_json(worksheet, { raw: false, dateNF: 'yyyy-mm-dd' });
-                await prepareDepositPreview(jsonData, file);
+                const { rows: jsonData, rawRows: rawData } = readDepositSheet(XLSX, data, file.name);
+                await prepareDepositPreview(jsonData, file, rawData);
             } catch (parseErr) {
                 console.error('File parse error:', parseErr);
                 writeLog('SYSTEM', `อ่านไฟล์ล้มเหลว: ${parseErr.message}`, 'danger', activeAgentName);
@@ -99,20 +100,32 @@ export const UploadDepositsView = () => {
         reader.readAsArrayBuffer(file);
     };
 
-    const prepareDepositPreview = async (deposits, file) => {
+    const prepareDepositPreview = async (deposits, file, rawDeposits = deposits) => {
         if (!Array.isArray(deposits) || deposits.length === 0) {
             writeLog('SYSTEM', 'ไม่พบข้อมูลในไฟล์ หรือรูปแบบตารางไม่ถูกต้อง', 'danger', activeAgentName);
             notify(lang === 'TH' ? '⚠️ ไม่พบข้อมูลในไฟล์ หรือรูปแบบตารางไม่ถูกต้อง' : '⚠️ No data found in file or table format is invalid.');
             return;
         }
 
-        const todayDateStr = new Date().toISOString().split('T')[0];
+        const todayDateStr = localDateString();
         const validationErrors = [];
         const parsedRows = [];
+
+        const DATE_KEYS = ['deposit_date', 'depositDate', 'วันที่-เวลาทำรายการ', 'วันเวลา', 'วันที่', 'Date', 'date'];
+        const TIME_KEYS = ['เวลา', 'Time', 'time'];
+        const pickRaw = (row, keys) => {
+            for (const k of keys) {
+                if (row && row[k] !== undefined && row[k] !== null && String(row[k]).trim() !== '') return row[k];
+            }
+            return '';
+        };
+        // Day-first (Thai) unless this file clearly writes month-first
+        const dateOrder = detectDayMonthOrder((rawDeposits || []).map(r => pickRaw(r, DATE_KEYS)));
 
         deposits.forEach((d, idx) => {
             if (!d || typeof d !== 'object') return;
             const rowNum = idx + 2;
+            const rawRow = (rawDeposits && rawDeposits[idx]) || d;
 
             const rawUser = d.username || d['Username'] || d['ยูสเซอร์'] || d['User'] || d['user'] || d['username/ยูสเซอร์'] || d['ชื่อผู้ใช้'] || '';
             const username = String(rawUser).trim();
@@ -145,36 +158,13 @@ export const UploadDepositsView = () => {
                 return;
             }
 
-            let rawDate = d.deposit_date || d.depositDate || d['วันที่-เวลาทำรายการ'] || d['วันเวลา'] || d['วันที่'] || d['Date'] || d['date'] || '';
-            let deposit_date = todayDateStr;
-            let deposit_time = '';
-            if (rawDate) {
-                const num = parseFloat(rawDate);
-                if (!isNaN(num) && num > 20000 && num < 60000) {
-                    const jsDate = new Date(Math.round((num - 25569) * 86400 * 1000));
-                    if (!isNaN(jsDate.getTime())) {
-                        const iso = jsDate.toISOString();
-                        deposit_date = iso.split('T')[0];
-                        const t = iso.split('T')[1].substring(0, 8);
-                        if (t && t !== '00:00:00') deposit_time = t;
-                    }
-                } else {
-                    const dateStr = String(rawDate).trim();
-                    const timeMatch = dateStr.match(/\b(\d{1,2}:\d{2}(?::\d{2})?)\b/);
-                    if (timeMatch) deposit_time = timeMatch[1];
-                    const parsed = new Date(dateStr);
-                    if (!isNaN(parsed.getTime())) {
-                        deposit_date = parsed.toISOString().split('T')[0];
-                    } else {
-                        deposit_date = dateStr.substring(0, 10);
-                    }
-                }
+            // Dates come from the raw cell (text as typed, or an Excel serial), never via UTC conversion
+            const parsedDate = parseDepositDate(pickRaw(rawRow, DATE_KEYS), pickRaw(rawRow, TIME_KEYS), { order: dateOrder, today: todayDateStr });
+            if (!parsedDate.ok) {
+                validationErrors.push({ row: rowNum, reason: `${parsedDate.reason} (ยูสเซอร์ [${username}])` });
+                return;
             }
-
-            const extraTime = String(d['เวลา'] || d['Time'] || d['time'] || deposit_time || '').trim();
-            if (extraTime && !deposit_date.includes(' ')) {
-                deposit_date = `${deposit_date} ${extraTime}`;
-            }
+            const deposit_date = parsedDate.value;
 
             parsedRows.push({
                 username: username,
@@ -191,41 +181,73 @@ export const UploadDepositsView = () => {
             return;
         }
 
-        // Deduplication check
+        // Deduplication check against deposits already in the database.
+        // Dates are compared in canonical form ("2026-11-10 9:15:22" == "2026-11-10 09:15:22").
+        // Older uploads could store date-only rows one day early (time zone bug), so a date-only row
+        // matching a stored date-only row on the previous day is flagged "possibly duplicate".
         let duplicateCount = 0;
-        let existingCounts = new Map();
+        const exactCounts = new Map();
+        const legacyCounts = new Map();
+        const depSig = (username, amount, date) => `${String(username).trim().toLowerCase()}_${parseFloat(amount || 0)}_${date}`;
 
         if (supabaseClient) {
+            // Read every existing deposit from the day before the file's first date to the day after
+            // its last (paged; a plain select is capped at 1000 rows). If the check cannot run, stop:
+            // importing without it could insert the same deposits twice and double customers' totals.
+            const days = [...new Set(parsedRows.map(d => d.deposit_date.slice(0, 10)))].sort();
+            const fromDay = shiftDate(days[0], -1);
+            const toDayExclusive = shiftDate(days[days.length - 1], 2);
+            let dupCheckError = null;
             try {
-                const { data: existingDeps, error: fetchErr } = await supabaseClient
+                const { data: existingDeps, error: fetchErr } = await fetchAllRows(() => supabaseClient
                     .from('mc_deposits')
-                    .select('username, amount, deposit_date')
-                    .order('id', { ascending: false })
-                    .limit(2000);
-
-                if (!fetchErr && Array.isArray(existingDeps)) {
+                    .select('id, username, amount, deposit_date')
+                    .gte('deposit_date', fromDay)
+                    .lt('deposit_date', toDayExclusive)
+                    .order('id', { ascending: true }));
+                if (fetchErr) {
+                    dupCheckError = fetchErr;
+                } else {
                     existingDeps.forEach(ed => {
-                        if (ed && ed.username) {
-                            const sig = `${String(ed.username).trim().toLowerCase()}_${parseFloat(ed.amount || 0)}_${ed.deposit_date}`;
-                            existingCounts.set(sig, (existingCounts.get(sig) || 0) + 1);
+                        if (!ed || !ed.username) return;
+                        const canon = canonicalDepositDate(ed.deposit_date);
+                        const exact = depSig(ed.username, ed.amount, canon);
+                        exactCounts.set(exact, (exactCounts.get(exact) || 0) + 1);
+                        if (/^\d{4}-\d{2}-\d{2}$/.test(canon)) {
+                            const legacy = depSig(ed.username, ed.amount, shiftDate(canon, 1));
+                            legacyCounts.set(legacy, (legacyCounts.get(legacy) || 0) + 1);
                         }
                     });
                 }
             } catch (dupErr) {
-                console.warn('Supabase duplicate check warning:', dupErr);
+                dupCheckError = dupErr;
+            }
+            if (dupCheckError) {
+                console.error('Duplicate deposit check failed:', dupCheckError);
+                writeLog('DEPOSIT_SCAN', `ยกเลิกการอ่านไฟล์ [${file.name}]: ตรวจยอดฝากซ้ำกับฐานข้อมูลไม่สำเร็จ (${dupCheckError.message || dupCheckError})`, 'danger', activeAgentName);
+                notify.error(lang === 'TH'
+                    ? `ตรวจยอดฝากซ้ำกับฐานข้อมูลไม่สำเร็จ จึงยังไม่นำเข้าไฟล์นี้ เพื่อกันยอดซ้ำ ลองใหม่อีกครั้ง (${dupCheckError.message || dupCheckError})`
+                    : `Could not check for duplicate deposits, so the file was not imported. Please try again. (${dupCheckError.message || dupCheckError})`);
+                return;
             }
         }
 
         const newDepositsToInsert = [];
         parsedRows.forEach(d => {
-            const sig = `${d.username.toLowerCase()}_${d.amount}_${d.deposit_date}`;
-            const inDbCount = existingCounts.get(sig) || 0;
+            const sig = depSig(d.username, d.amount, canonicalDepositDate(d.deposit_date));
+            const inDbCount = exactCounts.get(sig) || 0;
             if (inDbCount > 0) {
                 duplicateCount++;
-                existingCounts.set(sig, inDbCount - 1);
-            } else {
-                newDepositsToInsert.push(d);
+                exactCounts.set(sig, inDbCount - 1);
+                return;
             }
+            const legacyLeft = legacyCounts.get(sig) || 0;
+            if (legacyLeft > 0 && /^\d{4}-\d{2}-\d{2}$/.test(d.deposit_date)) {
+                legacyCounts.set(sig, legacyLeft - 1);
+                newDepositsToInsert.push({ ...d, possibleLegacyDup: true, legacyStoredDate: shiftDate(d.deposit_date, -1) });
+                return;
+            }
+            newDepositsToInsert.push(d);
         });
 
         const customerMap = new Map();
@@ -257,6 +279,7 @@ export const UploadDepositsView = () => {
 
         const unmatchedUsersList = Array.from(unmatchedMap.values());
 
+        setSkipLegacyDups(true);
         setDepositPreviewData({
             fileName: file.name,
             fileSize: (file.size / 1024).toFixed(1) + ' KB',
@@ -282,7 +305,11 @@ export const UploadDepositsView = () => {
 
     const confirmDailyDepositImport = async () => {
         if (!depositPreviewData || isImportingDeposits) return;
-        const { newDepositsToInsert, fileName, duplicateCount } = depositPreviewData;
+        const { newDepositsToInsert: allNewRows, fileName } = depositPreviewData;
+        // Rows that may already exist under an older (one-day-early) date are skipped unless the uploader unticks it
+        const legacySkipped = skipLegacyDups ? (allNewRows || []).filter(r => r.possibleLegacyDup).length : 0;
+        const newDepositsToInsert = skipLegacyDups ? (allNewRows || []).filter(r => !r.possibleLegacyDup) : allNewRows;
+        const duplicateCount = depositPreviewData.duplicateCount + legacySkipped;
 
         if (!Array.isArray(newDepositsToInsert) || newDepositsToInsert.length === 0) {
             notify(lang === 'TH' ? '⚠️ ไม่มีรายการยอดฝากใหม่ที่จะนำเข้า (ทุกรายการเคยบันทึกในระบบแล้ว)' : '⚠️ No new records to import.');
@@ -433,7 +460,7 @@ export const UploadDepositsView = () => {
     };
 
     const downloadDepositTemplate = (format) => {
-        const today = new Date().toISOString().split('T')[0];
+        const today = localDateString();
         const sampleRows = [
             {
                 'username': 'somchai88',
@@ -825,6 +852,36 @@ export const UploadDepositsView = () => {
                         </div>
                     )}
 
+                    {/* Possible duplicates of older rows saved one day early */}
+                    {(() => {
+                        const legacyRows = (depositPreviewData.allRows || []).filter(r => r.possibleLegacyDup);
+                        if (legacyRows.length === 0) return null;
+                        return (
+                            <div data-testid="legacy-dup-box" style={{ padding: '14px 18px', borderRadius: '12px', background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.4)' }}>
+                                <div style={{ fontWeight: 800, color: '#f59e0b', fontSize: '13.5px' }}>
+                                    {lang === 'TH'
+                                        ? `⚠️ ${legacyRows.length} รายการอาจซ้ำกับข้อมูลเก่า`
+                                        : `⚠️ ${legacyRows.length} rows may duplicate older records`}
+                                </div>
+                                <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px', lineHeight: 1.6 }}>
+                                    {lang === 'TH'
+                                        ? 'ระบบเดิมเคยบันทึกวันที่ฝากเร็วไป 1 วัน รายการเหล่านี้มียูสเซอร์และยอดเงินตรงกับข้อมูลเก่าของวันก่อนหน้า จึงน่าจะเป็นรายการเดียวกัน'
+                                        : 'Older uploads saved deposit dates one day early. These rows match the same username and amount on the previous day, so they are probably the same deposits.'}
+                                </div>
+                                <div style={{ fontSize: '12px', marginTop: '6px', fontFamily: 'monospace', color: 'var(--text-main)' }}>
+                                    {legacyRows.slice(0, 5).map((r, i) => (
+                                        <div key={i}>{r.username} · ฿{Number(r.amount).toLocaleString()} · {lang === 'TH' ? 'ในไฟล์' : 'file'} {r.deposit_date} / {lang === 'TH' ? 'ในระบบ' : 'saved'} {r.legacyStoredDate}</div>
+                                    ))}
+                                    {legacyRows.length > 5 && <div>… {lang === 'TH' ? `อีก ${legacyRows.length - 5} รายการ` : `${legacyRows.length - 5} more`}</div>}
+                                </div>
+                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', marginTop: '10px', fontSize: '12.5px', fontWeight: 700, color: 'var(--text-main)', cursor: 'pointer' }}>
+                                    <input type="checkbox" data-testid="skip-legacy-dups" checked={skipLegacyDups} onChange={(e) => setSkipLegacyDups(e.target.checked)} />
+                                    {lang === 'TH' ? `ไม่นำเข้า ${legacyRows.length} รายการนี้ (แนะนำ)` : `Skip these ${legacyRows.length} rows (recommended)`}
+                                </label>
+                            </div>
+                        );
+                    })()}
+
                     {/* Preview Table */}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                         <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between' }}>
@@ -846,7 +903,14 @@ export const UploadDepositsView = () => {
                                     {depositPreviewData.allRows.slice(0, 15).map((row, idx) => (
                                         <tr key={idx}>
                                             <td style={{ fontFamily: 'monospace', fontSize: '11px', color: 'var(--text-muted)' }}>{idx + 1}</td>
-                                            <td style={{ fontSize: '12px' }}>📅 {row.deposit_date}</td>
+                                            <td style={{ fontSize: '12px' }}>
+                                                📅 {row.deposit_date}
+                                                {row.possibleLegacyDup && (
+                                                    <span style={{ marginLeft: '6px', fontSize: '10.5px', fontWeight: 700, color: '#f59e0b' }}>
+                                                        {lang === 'TH' ? '⚠️ อาจซ้ำ' : '⚠️ maybe dup'}
+                                                    </span>
+                                                )}
+                                            </td>
                                             <td>
                                                 <strong style={{ fontFamily: 'monospace', color: '#38bdf8', fontSize: '13px' }}>
                                                     👤 {row.username}

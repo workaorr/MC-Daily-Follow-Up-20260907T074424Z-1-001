@@ -4,7 +4,8 @@ import { SUPABASE_CONFIG, APP_CONFIG } from '../constants/config';
 import { DEFAULT_AGENTS, normalizeAgent } from '../constants/defaultAgents';
 import { DEFAULT_SOURCE_CHANNELS } from '../constants/channels';
 import { getCurrentMonthStr } from '../utils/dateFormatters';
-import { createSupabaseInstance, getStoredSupabaseCredentials, pushAgentToCloud, pushCustomerToCloud } from '../services/supabase';
+import { createSupabaseInstance, getStoredSupabaseCredentials, pushAgentToCloud, pushCustomerToCloud, fetchAllRows, rememberCustomerBase, forgetCustomerBase } from '../services/supabase';
+import { getSignedInStaff } from '../services/staffAuth';
 import { splitUndoConflicts, buildRestoredCustomer, customerLabel } from '../utils/undoManager';
 import { createLogEntry, persistLogToCloud } from '../services/auditLogger';
 import { canPerformAction } from '../utils/permissionEvaluator';
@@ -161,14 +162,11 @@ export const AppProvider = ({ children }) => {
         }
     });
 
-    const [activeAgentName, setActiveAgentName] = useState(() => {
-        if (typeof window === 'undefined') return '';
-        const queryAgent = new URLSearchParams(window.location.search).get('agent');
-        if (queryAgent) return queryAgent;
-        if (localStorage.getItem('mc_logged_out') === 'true') return '';
-        const saved = localStorage.getItem('mc_active_agent_name');
-        return saved || '';
-    });
+    // Who is signed in comes only from the Supabase Auth session (checked on load),
+    // never from localStorage or the URL.
+    const [activeAgentName, setActiveAgentName] = useState('');
+    const [authUserId, setAuthUserId] = useState(null);
+    const [authReady, setAuthReady] = useState(false);
 
     const activeAgent = useMemo(() => {
         return (agents || []).find(a => a.name === activeAgentName) || null;
@@ -355,12 +353,7 @@ export const AppProvider = ({ children }) => {
     const [lastKeepAliveTime, setLastKeepAliveTime] = useState(null);
 
     // --- MODALS & TOUR STATES ---
-    const [isLoginModalOpen, setIsLoginModalOpen] = useState(() => {
-        if (typeof window === 'undefined') return false;
-        const queryAgent = new URLSearchParams(window.location.search).get('agent');
-        if (queryAgent) return false;
-        return (!localStorage.getItem('mc_active_agent_name') || localStorage.getItem('mc_logged_out') === 'true');
-    });
+    const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
 
     const [isLockedDueToInactivity, setIsLockedDueToInactivity] = useState(false);
     const [showDbSettings, setShowDbSettings] = useState(false);
@@ -374,7 +367,9 @@ export const AppProvider = ({ children }) => {
     const [archiveAgentModalData, setArchiveAgentModalData] = useState(null);
 
     // --- CENTRAL LOGGER ---
-    const writeLog = (tag, msg, type = 'info', operator = null) => {
+    // options.localOnly: show in this browser's log list but do not write to mc_logs
+    // (used for routine sync messages that every page load would otherwise add).
+    const writeLog = (tag, msg, type = 'info', operator = null, options = {}) => {
         const op = operator || activeAgentName || 'System';
         const entry = createLogEntry(tag, msg, type, op);
 
@@ -384,7 +379,7 @@ export const AppProvider = ({ children }) => {
         });
 
         const client = supabaseClientRef.current || supabaseClient;
-        if (client) {
+        if (client && !options.localOnly) {
             persistLogToCloud(entry, client);
         }
     };
@@ -483,13 +478,15 @@ export const AppProvider = ({ children }) => {
     // --- SUPABASE DATA FETCHER ---
     const fetchDataFromSupabase = async (client) => {
         if (!client) return;
-        writeLog('SUPABASE', 'กำลังดาวน์โหลดฐานข้อมูล MC จากคลาวด์...', 'info');
+        writeLog('SUPABASE', 'กำลังดาวน์โหลดฐานข้อมูล MC จากคลาวด์...', 'info', null, { localOnly: true });
         try {
             // 1. Fetch Customers
-            const { data: dbCusts, error: custsError } = await client
+            // Paged: a single select() is capped at 1000 rows by Supabase
+            const { data: dbCusts, error: custsError } = await fetchAllRows(() => client
                 .from('mc_customers')
                 .select('*')
-                .order('created_at', { ascending: false });
+                .order('created_at', { ascending: false })
+                .order('id', { ascending: true }));
 
             if (custsError) throw custsError;
 
@@ -547,6 +544,9 @@ export const AppProvider = ({ children }) => {
                         activeList.push(mappedCust);
                     }
                 });
+                // What the server holds now: later saves send only the difference from this
+                rememberCustomerBase(activeList);
+                rememberCustomerBase(cloudDeletedList);
 
                 // Auto-preserve and push any unsynced local customers
                 try {
@@ -576,13 +576,13 @@ export const AppProvider = ({ children }) => {
                     return merged;
                 });
 
-                writeLog('SUPABASE', `ดาวน์โหลดข้อมูลลูกค้าของ MC สำเร็จ: นำเข้ารายชื่อ ${activeList.length} คน (ในถังขยะ ${cloudDeletedList.length} คน)`, 'success');
+                writeLog('SUPABASE', `ดาวน์โหลดข้อมูลลูกค้าของ MC สำเร็จ: นำเข้ารายชื่อ ${activeList.length} คน (ในถังขยะ ${cloudDeletedList.length} คน)`, 'success', null, { localOnly: true });
             }
 
-            // 2. Fetch Agents
+            // 2. Fetch Agents (explicit columns: PIN hashes and login links are not readable)
             const { data: dbAgents, error: agentsError } = await client
                 .from('mc_agents')
-                .select('*')
+                .select('id, name, role, login_username, permissions, is_active, last_login_at')
                 .order('name', { ascending: true });
 
             if (!agentsError && dbAgents && dbAgents.length > 0) {
@@ -593,6 +593,7 @@ export const AppProvider = ({ children }) => {
                     const normalized = dbAgents.map((a, i) => {
                         const existing = prevMap.get(a.name) || {};
                         const merged = { ...existing, ...a };
+                        delete merged.passcode; // never keep PIN hashes in the browser
                         if (a.is_active !== undefined) merged.isActive = Boolean(a.is_active);
                         if (a.last_login_at !== undefined) merged.lastLoginAt = a.last_login_at;
                         const norm = normalizeAgent(merged, i);
@@ -612,7 +613,7 @@ export const AppProvider = ({ children }) => {
                 if (Object.keys(cloudTeamTargets).length > 0) {
                     setTeamMonthlyTargets(prev => ({ ...(prev || {}), ...cloudTeamTargets }));
                 }
-                writeLog('SUPABASE', `ดาวน์โหลดรายชื่อเจ้าหน้าที่ MC สำเร็จ: ${dbAgents.length} คน`, 'success');
+                writeLog('SUPABASE', `ดาวน์โหลดรายชื่อเจ้าหน้าที่ MC สำเร็จ: ${dbAgents.length} คน`, 'success', null, { localOnly: true });
             }
 
             // 2b. Team-wide settings (recycle bin retention). Missing table = keep local cache.
@@ -656,7 +657,9 @@ export const AppProvider = ({ children }) => {
                 setLogs(mappedLogs);
             }
 
-            // 4. Attach Realtime Subscriptions
+            // 4. Attach Realtime Subscriptions (drop earlier ones first so a re-fetch
+            //    after signing in doesn't subscribe twice)
+            try { await client.removeAllChannels(); } catch (e) {}
             try {
                 client.channel('realtime:mc_logs')
                     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'mc_logs' }, (payload) => {
@@ -715,6 +718,8 @@ export const AppProvider = ({ children }) => {
                                 hasDeposited: r.has_deposited || false,
                                 returnedDepositAmount: parseFloat(r.returned_deposit_amount || 0)
                             };
+                            const knownCust = (customersRef.current || []).find(x => x.id === newCust.id);
+                            rememberCustomerBase({ ...(knownCust || {}), ...newCust });
                             setCustomers(prev => {
                                 const cur = Array.isArray(prev) ? prev : [];
                                 if (cur.some(x => x.id === newCust.id)) {
@@ -730,6 +735,46 @@ export const AppProvider = ({ children }) => {
                                 (r.follow_up && r.follow_up._archived && r.follow_up._archived.isArchived) ||
                                 r.is_deleted
                             );
+                            {
+                                // Keep the "what the server holds" copy current (same mapping as the initial load)
+                                const known = (customersRef.current || []).find(c => c.id === r.id)
+                                    || (deletedCustomersRef.current || []).find(c => c.id === r.id) || {};
+                                const archiveMeta = (r.follow_up_by_month && r.follow_up_by_month._archived) || (r.follow_up && r.follow_up._archived) || {};
+                                const cycleMeta = (r.follow_up_by_month && r.follow_up_by_month._cycle) || (r.follow_up && r.follow_up._cycle) || {};
+                                const fu = typeof r.follow_up === 'object' && r.follow_up !== null ? r.follow_up : (known.followUp || {});
+                                const fubm = typeof r.follow_up_by_month === 'object' && r.follow_up_by_month !== null ? r.follow_up_by_month : (known.followUpByMonth || {});
+                                rememberCustomerBase({
+                                    ...known,
+                                    id: r.id,
+                                    createdAt: r.created_at || known.createdAt,
+                                    username: (r.username || '').trim(),
+                                    fullName: (r.full_name || '').trim(),
+                                    phone: r.phone || '',
+                                    lineOA: r.line_oa || '',
+                                    lineLek: r.line_lek || '',
+                                    sourceChannel: r.source_channel || 'Facebook',
+                                    referrer: r.referrer || '',
+                                    totalDeposit: parseFloat(r.total_deposit || 0),
+                                    createdBy: r.created_by || 'ระบบกลาง',
+                                    updatedBy: r.updated_by || null,
+                                    updatedAt: r.updated_at || null,
+                                    campaignMonth: r.campaign_month || known.campaignMonth,
+                                    followUp: fu,
+                                    followUpByMonth: mergeFollowUpByMonth(fu, fubm),
+                                    notes: r.notes || '',
+                                    nextFollowUpDate: extractNextFollowUpDate(r),
+                                    hasDeposited: Boolean(r.has_deposited),
+                                    returnedDepositAmount: parseFloat(r.returned_deposit_amount || 0),
+                                    cycleNumber: Number(cycleMeta.cycleNumber || 1),
+                                    cycleStartDaysCount: Number(cycleMeta.cycleStartDaysCount || 0),
+                                    reactivatedAt: cycleMeta.reactivatedAt || null,
+                                    reactivatedBy: cycleMeta.reactivatedBy || null,
+                                    reactivatedReason: cycleMeta.reactivatedReason || null,
+                                    deletedAt: isArchived ? (archiveMeta.archivedAt || null) : null,
+                                    deletedBy: isArchived ? (archiveMeta.archivedBy || 'Supervisor') : undefined,
+                                    isDeleted: isArchived
+                                });
+                            }
                             if (isArchived) {
                                 setCustomers(prev => (Array.isArray(prev) ? prev : []).filter(c => c.id !== r.id));
                             } else {
@@ -774,6 +819,7 @@ export const AppProvider = ({ children }) => {
                         } else if (eventType === 'DELETE') {
                             const r = payload.old;
                             if (r && r.id) {
+                                forgetCustomerBase(r.id);
                                 setCustomers(prev => (Array.isArray(prev) ? prev : []).filter(c => c.id !== r.id));
                             }
                         }
@@ -888,19 +934,92 @@ export const AppProvider = ({ children }) => {
         return { success: true };
     };
 
-    // --- INITIAL DATA FETCH & CONNECTION EFFECT ---
+    // --- STAFF SESSION (Supabase Auth) ---
+    // Puts the signed-in person's record (from mc_after_login) into state.
+    const applyStaffSession = (agentRow, userId) => {
+        if (!agentRow || !agentRow.name) return;
+        setAgents(prev => {
+            const list = Array.isArray(prev) ? prev : [];
+            const idx = list.findIndex(a => a.name === agentRow.name || (agentRow.id && a.id === agentRow.id));
+            const base = idx >= 0 ? list[idx] : {};
+            const merged = normalizeAgent({
+                ...base,
+                id: agentRow.id,
+                name: agentRow.name,
+                role: agentRow.role,
+                loginUsername: agentRow.login_username || base.loginUsername || '',
+                permissions: { ...(base.permissions || {}), ...(agentRow.permissions || {}) },
+                isActive: agentRow.is_active !== false
+            }, idx >= 0 ? idx : list.length);
+            delete merged.passcode;
+            const next = idx >= 0 ? list.map((a, i) => (i === idx ? merged : a)) : [...list, merged];
+            try { localStorage.setItem('mc_agents', JSON.stringify(next)); } catch (e) {}
+            return next;
+        });
+        setActiveAgentName(agentRow.name);
+        setAuthUserId(userId || null);
+        setIsLockedDueToInactivity(false);
+        lastActivityRef.current = Date.now();
+    };
+
+    // Signs out and clears this browser's copy of customer data
+    const signOutStaff = async () => {
+        const client = supabaseClientRef.current || supabaseClient;
+        try { if (client) await client.auth.signOut(); } catch (e) {}
+        try { if (client) await client.removeAllChannels(); } catch (e) {}
+        setActiveAgentName('');
+        setAuthUserId(null);
+        setCustomers([]);
+        setDeletedCustomers([]);
+        setLogs([]);
+        ['mc_customers', 'mc_deleted_customers', 'mc_logs', 'mc_active_agent_name', 'mc_deposit_uploaders'].forEach(k => {
+            try { localStorage.removeItem(k); } catch (e) {}
+        });
+    };
+
+    // Restore the session on load / when the database connection changes
     useEffect(() => {
-        if (supabaseClient) {
+        let cancelled = false;
+        setAuthReady(false);
+        if (!supabaseClient) { setAuthReady(true); return undefined; }
+        (async () => {
+            try {
+                const res = await getSignedInStaff(supabaseClient);
+                if (cancelled) return;
+                if (res && res.agent) applyStaffSession(res.agent, res.userId);
+                else { setActiveAgentName(''); setAuthUserId(null); }
+            } catch (e) {
+                console.warn('Session check failed:', e);
+            } finally {
+                if (!cancelled) setAuthReady(true);
+            }
+        })();
+        const { data: sub } = supabaseClient.auth.onAuthStateChange((event) => {
+            if (event === 'SIGNED_OUT') {
+                setActiveAgentName('');
+                setAuthUserId(null);
+            }
+        });
+        return () => {
+            cancelled = true;
+            try { sub && sub.subscription && sub.subscription.unsubscribe(); } catch (e) {}
+        };
+    }, [supabaseClient]);
+
+    // --- DATA FETCH: only once someone is signed in (the tables need a signed-in user) ---
+    useEffect(() => {
+        if (supabaseClient && authUserId) {
             fetchDataFromSupabase(supabaseClient);
         }
-    }, [supabaseClient]);
+    }, [supabaseClient, authUserId]);
 
     // --- KEEP-ALIVE ENGINE (Prevents free tier pause) ---
     useEffect(() => {
         if (!supabaseClient) return;
         const sendPing = async () => {
             try {
-                const { error } = await supabaseClient.from('mc_agents').select('id').limit(1);
+                let { error } = await supabaseClient.rpc('mc_ping');
+                if (error) ({ error } = await supabaseClient.from('mc_agents').select('id').limit(1));
                 if (!error) {
                     setLastKeepAliveTime(new Date().toLocaleTimeString('th-TH'));
                 }
@@ -954,6 +1073,10 @@ export const AppProvider = ({ children }) => {
         setAgents,
         activeAgentName,
         setActiveAgentName,
+        authUserId,
+        authReady,
+        applyStaffSession,
+        signOutStaff,
         activeAgent,
         isSupervisor,
         canExport,

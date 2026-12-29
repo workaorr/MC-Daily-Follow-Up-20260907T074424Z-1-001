@@ -39,7 +39,8 @@ export default function App() {
         showDbSettings,
         setShowDbSettings,
         isTourActive,
-        setIsTourActive
+        setIsTourActive,
+        authReady
     } = useApp();
 
     const [isManualOpen, setIsManualOpen] = useState(false);
@@ -48,6 +49,15 @@ export default function App() {
         if (isLockedDueToInactivity) return;
         setIsLoginModalOpen(false);
     };
+
+    // Checking the saved Supabase session (a moment on page load)
+    if (!authReady) {
+        return (
+            <div data-testid="auth-checking" style={{ position: 'fixed', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: '14px' }}>
+                กำลังตรวจสอบการเข้าสู่ระบบ...
+            </div>
+        );
+    }
 
     // 🛡️ Strict Auth Guard:
     // If unauthenticated or session is locked due to inactivity,

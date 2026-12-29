@@ -5,7 +5,7 @@ import { StaffRow } from './StaffRow';
 import { ChannelCard } from './ChannelCard';
 import { formatKeyedDateTime } from '../../utils/dateFormatters';
 import { formatChannelDisplayName } from '../../utils/customerFormatters';
-import { hashPasscode } from '../../utils/auth';
+import { setSetupPin, authReasonText } from '../../services/staffAuth';
 import { pushAgentToCloud, pushCustomerToCloud } from '../../services/supabase';
 import { exportCustomersToCSV, exportCustomersToExcel } from '../../utils/exportCsv';
 import { formatMoney } from '../../utils/permissionEvaluator';
@@ -490,12 +490,14 @@ export default function BackOfficeView() {
       return;
     }
 
-    const hashed = await hashPasscode(passVal);
+    if (!/^[0-9]{4,6}$/.test(passVal)) {
+      notify(authReasonText({ reason: 'bad_pin' }, lang));
+      return;
+    }
     const newAgent = {
       id: Date.now(),
       name: nameVal,
       loginUsername: usernameVal,
-      passcode: hashed,
       role: newStaffRole,
       isActive: true,
       permissions: {
@@ -510,39 +512,74 @@ export default function BackOfficeView() {
       }
     };
 
+    if (supabaseClient) {
+      const saved = await pushAgentToCloud(supabaseClient, newAgent);
+      if (!saved || !saved.success) {
+        notify.error(lang === 'TH' ? `เพิ่มพนักงานไม่สำเร็จ: ${(saved && saved.error && saved.error.message) || 'ไม่ทราบสาเหตุ'}` : 'Could not add staff');
+        return;
+      }
+      // The first-login PIN is stored on the server only
+      const pinRes = await setSetupPin(supabaseClient, nameVal, passVal);
+      if (!pinRes.ok) {
+        notify.error(`${lang === 'TH' ? 'เพิ่มพนักงานแล้ว แต่ตั้งรหัสเข้าสู่ระบบครั้งแรกไม่สำเร็จ: ' : 'Staff added but the first-login PIN failed: '}${authReasonText(pinRes, lang)}`);
+      }
+    }
+
     const updated = [...agents, newAgent];
     setAgents(updated);
 
-    if (supabaseClient) {
-      pushAgentToCloud(supabaseClient, newAgent);
-    }
-
     writeLog('STAFF_ADD', `เพิ่มพนักงานใหม่ [${nameVal}] (${newStaffRole})`, 'success', activeAgentName);
+    notify.success(lang === 'TH'
+      ? `✅ เพิ่ม [${nameVal}] แล้ว รหัสเข้าสู่ระบบครั้งแรกคือ "${passVal}"\nเข้าสู่ระบบครั้งแรกด้วยรหัสนี้ แล้วระบบจะให้ตั้งรหัสผ่านใหม่`
+      : `✅ Added [${nameVal}]. First-login PIN: "${passVal}"`, { duration: 0 });
     setNewStaffName('');
     setNewStaffLoginUsername('');
     setNewStaffPasscode('');
     setShowNewStaffForm(false);
   };
 
-  const handleSaveStaffEdit = (agentId, updatedData) => {
+  const handleSaveStaffEdit = async (agentId, updatedData) => {
+    const newPin = String(updatedData.passcode || '').trim();
+    if (newPin && !/^[0-9]{4,6}$/.test(newPin)) {
+      notify(authReasonText({ reason: 'bad_pin' }, lang));
+      return;
+    }
+    const original = agents.find(a => a.id === agentId);
+    let mergedAgent = null;
     const updated = agents.map(a => {
       if (a.id !== agentId) return a;
-      // Merge permissions so non-checklist keys (teamMonthlyTargets, lock/archive meta) survive,
-      // and keep the existing passcode when the field was left blank.
+      // Merge permissions so non-checklist keys (teamMonthlyTargets, lock/archive meta) survive.
+      // A typed passcode is a temporary first-login PIN, handled on the server (never stored here).
       const merged = {
         ...a,
         ...updatedData,
-        passcode: updatedData.passcode ? updatedData.passcode : a.passcode,
         permissions: { ...(a.permissions || {}), ...(updatedData.permissions || {}) }
       };
-      if (supabaseClient) {
-        pushAgentToCloud(supabaseClient, merged);
-      }
+      delete merged.passcode;
+      mergedAgent = merged;
       return merged;
     });
     setAgents(updated);
     setEditingAgentId(null);
     writeLog('STAFF_UPDATE', `แก้ไขข้อมูลพนักงาน ID: ${agentId}`, 'info', activeAgentName);
+    if (supabaseClient && mergedAgent) {
+      await pushAgentToCloud(supabaseClient, mergedAgent);
+    }
+
+    if (newPin && supabaseClient && mergedAgent) {
+      // Reset by the name the server knows (the old one if it was just renamed and not yet saved)
+      const res = await setSetupPin(supabaseClient, mergedAgent.name, newPin);
+      const res2 = (!res.ok && res.reason === 'not_found' && original && original.name !== mergedAgent.name)
+        ? await setSetupPin(supabaseClient, original.name, newPin)
+        : res;
+      if (res2.ok) {
+        notify.success(lang === 'TH'
+          ? `✅ ตั้งรหัสชั่วคราวให้ [${mergedAgent.name}] แล้ว: "${newPin}"\nรหัสผ่านเดิมใช้ไม่ได้แล้ว ให้เข้าสู่ระบบด้วยรหัสนี้แล้วตั้งรหัสผ่านใหม่`
+          : `✅ Temporary PIN for [${mergedAgent.name}]: "${newPin}"`, { duration: 0 });
+      } else {
+        notify.error(authReasonText(res2, lang));
+      }
+    }
   };
 
   const handleToggleActiveStaff = (agentId) => {
@@ -565,43 +602,40 @@ export default function BackOfficeView() {
 
   const handleUnlockStaff = async (agent) => {
     const newPass = window.prompt(
-      lang === 'TH' 
-        ? `👑 ปลดล็อกบัญชี [${agent.name}]\nกรุณากำหนดรหัสผ่านใหม่ (4-6 หลัก):` 
-        : `👑 Unlock account [${agent.name}]\nEnter new passcode (4-6 digits):`,
-      '1234'
+      lang === 'TH'
+        ? `👑 ปลดล็อกบัญชี [${agent.name}]\nกำหนดรหัสชั่วคราว (ตัวเลข 4-6 หลัก) ให้พนักงานใช้เข้าสู่ระบบครั้งถัดไปแล้วตั้งรหัสผ่านใหม่:`
+        : `👑 Unlock account [${agent.name}]\nTemporary PIN (4-6 digits):`,
+      ''
     );
     if (!newPass || !newPass.trim()) return;
 
     const trimmedPass = newPass.trim();
-    if (trimmedPass.length < 4 || trimmedPass.length > 6) {
-      notify(lang === 'TH' ? 'รหัสผ่านต้องมีความยาว 4-6 หลัก' : 'Passcode must be 4-6 digits');
+    if (!/^[0-9]{4,6}$/.test(trimmedPass)) {
+      notify(authReasonText({ reason: 'bad_pin' }, lang));
       return;
     }
+    if (!supabaseClient) return;
 
-    const hashed = await hashPasscode(trimmedPass);
-    const updated = agents.map(a => {
-      if (a.id !== agent.id) return a;
-      const merged = {
-        ...a,
-        isLocked: false,
-        lockedReason: null,
-        lockedAt: null,
-        isActive: true,
-        passcode: hashed
-      };
-      if (supabaseClient) {
-        pushAgentToCloud(supabaseClient, merged);
-      }
-      return merged;
-    });
-
+    const res = await setSetupPin(supabaseClient, agent.name, trimmedPass);
+    if (!res.ok) {
+      notify.error(authReasonText(res, lang));
+      return;
+    }
+    const updated = agents.map(a => (a.id !== agent.id ? a : {
+      ...a,
+      isLocked: false,
+      lockedReason: null,
+      lockedAt: null,
+      isActive: true,
+      permissions: { ...(a.permissions || {}), isLocked: false, lockedReason: null, lockedAt: null }
+    }));
     setAgents(updated);
     localStorage.setItem('mc_agents', JSON.stringify(updated));
-    writeLog('AUTH', `👑 หัวหน้า [${activeAgentName}] ได้ทำการปลดล็อกบัญชีและตั้งรหัสผ่านใหม่ให้ [${agent.name}] สำเร็จ`, 'success', activeAgentName);
-    // Stays until closed: the supervisor needs time to read and pass on the new passcode
+    // The server already wrote the AUTH audit log
+    // Stays until closed: the supervisor needs time to read and pass on the temporary PIN
     notify.success(lang === 'TH'
-      ? `✅ ปลดล็อกบัญชี [${agent.name}] สำเร็จแล้ว!\nรหัสผ่านใหม่คือ: "${trimmedPass}"\nพนักงานสามารถเข้าสู่ระบบด้วยรหัสนี้ได้ทันที`
-      : `✅ Account [${agent.name}] unlocked successfully!\nNew passcode is: "${trimmedPass}"`, { duration: 0 });
+      ? `✅ ปลดล็อกบัญชี [${agent.name}] สำเร็จแล้ว!\nรหัสชั่วคราวคือ: "${trimmedPass}"\nให้พนักงานเข้าสู่ระบบด้วยรหัสนี้ แล้วตั้งรหัสผ่านใหม่`
+      : `✅ Account [${agent.name}] unlocked!\nTemporary PIN: "${trimmedPass}"`, { duration: 0 });
   };
 
   // Channels Management Handlers

@@ -4,6 +4,7 @@ import { QUICK_REMARK_PRESETS } from '../../constants/presets';
 import { formatKeyedDateTime } from '../../utils/dateFormatters';
 import { Clock, Edit3, MessageSquare, UserCheck } from 'lucide-react';
 import { notify } from '../../utils/notify';
+import { pushCustomerToCloud } from '../../services/supabase';
 
 export const EditCustomerModal = () => {
     const {
@@ -139,38 +140,13 @@ export const EditCustomerModal = () => {
         try { localStorage.setItem('mc_customers', JSON.stringify(updated)); } catch (e) {}
 
         if (supabaseClient) {
-            const updatePayload = { 
-                full_name: fullNameVal,
-                username: usernameVal,
-                notes: noteVal, 
-                created_by: agentVal,
-                phone: phoneVal,
-                line_oa: lineOAVal,
-                line_lek: lineLekVal,
-                updated_by: activeAgentName,
-                updated_at: updateTime
-            };
-            supabaseClient
-                .from('mc_customers')
-                .update(updatePayload)
-                .eq('id', selectedCustForModal.id)
-                .then(async ({ error }) => {
-                    if (error && (error.message.includes('updated_by') || error.message.includes('updated_at') || error.code === '42703')) {
-                        delete updatePayload.updated_by;
-                        delete updatePayload.updated_at;
-                        const retry = await supabaseClient
-                            .from('mc_customers')
-                            .update(updatePayload)
-                            .eq('id', selectedCustForModal.id);
-                        if (retry.error) {
-                            writeLog('SUPABASE', `อัปเดตข้อมูลผ่านโมดูลคลาวด์ล้มเหลว: ${retry.error.message}`, 'danger');
-                        } else {
-                            writeLog('SUPABASE', `⚠️ บันทึกข้อมูลสำเร็จ แต่คลาวด์ยังไม่มีคอลัมน์ updated_by/updated_at (กรุณาเพิ่มคอลัมน์ใน Supabase)`, 'warning');
-                        }
-                    } else if (error) {
-                        writeLog('SUPABASE', `อัปเดตข้อมูลผ่านโมดูลคลาวด์ล้มเหลว: ${error.message}`, 'danger');
-                    }
-                });
+            // Sends only the fields changed here, so edits others made meanwhile are kept
+            const editedCust = updated.find(c => c.id === selectedCustForModal.id);
+            pushCustomerToCloud(supabaseClient, editedCust).then(res => {
+                if (res && !res.success) {
+                    writeLog('SUPABASE', `อัปเดตข้อมูลผ่านโมดูลคลาวด์ล้มเหลว: ${(res.error && res.error.message) || 'unknown error'}`, 'danger');
+                }
+            });
         }
 
         const changeDetail = changes.length > 0 ? changes.join(' | ') : 'อัปเดตข้อมูลลูกค้า';
